@@ -13,7 +13,20 @@
 
 ---
 
-## 🌐 Run it directly from the repo
+## ⚡ Automatic: scrape from inside the browser
+
+[`browser/cbc-stats.user.js`](browser/cbc-stats.user.js) runs on nsa-codebreaker.org while you are logged in. It fetches all your submission pages and the leaderboards itself, using your existing session, and adds a **Stats** tab to the site. Nothing to download or upload, and no email or password is read.
+
+**Quick way, no extension (repeat each visit):**
+1. Log in at <https://nsa-codebreaker.org>.
+2. Open the browser console (**F12 → Console**), paste the entire contents of `browser/cbc-stats.user.js`, press Enter. (Chrome/Edge may ask you to type `allow pasting` first.)
+3. Click **Stats** in the top nav, then **Load**.
+
+**Permanent way:** install [Tampermonkey](https://www.tampermonkey.net/), create a new script, paste in the file, and save. The **Stats** tab then appears on every visit.
+
+This works from a private repo and needs no GitHub Pages. It can't live on a Pages site, because browsers stop one website from reading your logged-in session on another.
+
+## 🌐 Offline viewer (manual, from saved files)
 
 No terminal, no install, no login. Open the viewer:
 
