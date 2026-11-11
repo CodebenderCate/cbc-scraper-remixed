@@ -52,41 +52,19 @@
         <ol>
           <li><b>Your submissions:</b> while logged in, open <code>nsa-codebreaker.org/my-submissions/</code>, then <code>/2</code>, <code>/3</code>… and save each page (Ctrl+S). Select all of them at once. Answers and responses are hashed on load and never shown.</li>
           <li><b>Python tool output:</b> <code>data/submission_stats_*.json</code>, <code>leaderboard_stats_*.json</code>, <code>archived_leaderboards.json</code>.</li>
-          <li><b>Userscript export:</b> the JSON from its <i>Download JSON</i> button.</li>
+          <li><b>Stats JSON</b> you downloaded from this page earlier.</li>
         </ol></details>
     </div>
   </div>
   <div id="out"></div>
   <div class="foot">Unofficial tool, not affiliated with the NSA or the Codebreaker Challenge.</div>
 </div>
-<script>window.__CBC_VIEWER__ = true;</script>
-<!-- BEGIN EMBEDDED cbc-stats.user.js -->
 <script>
-// ==UserScript==
-// @name         NSA Codebreaker Stats
-// @namespace    https://github.com/CodebenderCate/cbc-scraper-remixed
-// @version      0.1.0
-// @description  Submission and leaderboard stats for whoever is logged into nsa-codebreaker.org. No login prompts; nothing leaves your browser.
-// @match        https://nsa-codebreaker.org/*
-// @run-at       document-idle
-// @grant        none
-// ==/UserScript==
-
-// Runs on nsa-codebreaker.org itself, so requests carry the session you are already
-// logged in with. No email or password is ever read, typed or stored.
-// Port of scrape_submissions.py / scrape_leaderboards.py.
-//
-// Privacy: submitted answers and response text are reduced to a one-way SHA-256 digest
-// the moment each page is fetched. They are never displayed, kept, exported or sent
-// anywhere; the script only makes same-origin requests. Only counts, pass/fail and
-// timing are shown. The success digests below are hashes of the site's success
-// message and cannot be turned back into any answer, hint or task content.
-
 (function (root) {
   'use strict';
 
-  /* ------------------------------------------------------------------ data */
-
+  // Success digests are SHA-256 hashes of the site's success message. They cannot be
+  // turned back into any answer, hint or task content.
   // SHA-256 of the exact response text returned for a successful submission.
   const SUCCESS_HASHES_BY_YEAR = {
     2025: {
@@ -113,23 +91,6 @@
   const LAST_TASK_BY_YEAR = { 2025: 7, 2026: 8 };
   const CURRENT_YEAR = 2026;
 
-  const nums = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
-  const tasks = (list) => list.map((t) => `Task ${t}`);
-  const YEAR_TASKS = {
-    2018: tasks(nums(0, 7)),
-    2019: tasks([1, 2, 3, 4, 5, '6a', '6b', 7]),
-    2020: tasks(nums(1, 9)),
-    2021: tasks(nums(0, 10)),
-    2022: tasks([0, 'a1', 'a2', 'b1', 'b2', 5, 6, 7, 8, 9]),
-    2023: tasks(nums(0, 9)),
-    2024: tasks(nums(0, 7)),
-    2025: tasks(nums(0, 7)),
-    2026: tasks(nums(0, 8)),
-  };
-
-  /* ------------------------------------------------------------ submissions */
-
-  class NotLoggedInError extends Error {}
 
   const taskNumber = (name) => parseInt(String(name).replace('task', ''), 10);
 
@@ -224,42 +185,6 @@
     return data;
   }
 
-  // Same-origin fetch: the browser attaches the logged-in session automatically.
-  async function getJson(url) {
-    let res;
-    try {
-      res = await fetch(url, { credentials: 'same-origin' });
-    } catch (_) {
-      throw new Error(`Could not reach ${url}. Check your connection and that you are logged in.`);
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-    const text = await res.text();
-    try {
-      return JSON.parse(text);
-    } catch (_) {
-      throw new NotLoggedInError('Could not read your submissions. Log in to nsa-codebreaker.org in this tab, then try again.');
-    }
-  }
-
-  async function fetchAllSubmissions(onProgress = () => {}) {
-    // Trailing slash matters: the bare path redirects to an http:// URL, which the
-    // browser blocks as mixed content.
-    const base = '/my-submissions/';
-    let page = await getJson(base);
-    if (!page || typeof page !== 'object' || !Array.isArray(page.submissions)) {
-      throw new NotLoggedInError('Unexpected response. Log in to nsa-codebreaker.org in this tab, then try again.');
-    }
-    const all = await Promise.all(page.submissions.map(toRecord));
-    const totalPages = Math.ceil((page.total_count || 0) / (page.per_page || 10));
-    onProgress(1, totalPages);
-    for (let n = 2; page.next && n <= totalPages; n++) {
-      page = await getJson(`${base}${n}`);
-      all.push(...(await Promise.all((page.submissions || []).map(toRecord))));
-      onProgress(n, totalPages);
-    }
-    return all;
-  }
-
   // Aggregate-only export: per-task counts, pass/fail and timing. No answers, no
   // response text, and no per-submission timeline.
   function buildExport(records, taskData, year = CURRENT_YEAR) {
@@ -273,8 +198,6 @@
     }
     return { schema_version: 3, year, total_submissions: records.length, task_statistics: stats };
   }
-
-  /* ------------------------------------------------------------ leaderboard */
 
   function taskSortKey(name) {
     const part = name.replace('Task ', '');
@@ -290,261 +213,14 @@
     return ka[0] - kb[0] || (ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0) || ka[2] - kb[2];
   }
 
-  const parseCount = (v) => {
-    const n = typeof v === 'string' ? parseInt(v.replace(/,/g, ''), 10) : Math.trunc(Number(v));
-    if (Number.isNaN(n)) throw new TypeError('not a number');
-    return n;
-  };
-
-  function boardsForYear(year) {
-    const names = YEAR_TASKS[year];
-    const board = [[1, 0, 'Participants']];
-    names.forEach((name, i) => board.push(year <= 2021 ? [2, i, name] : [3 + i, 0, name]));
-    return board;
-  }
-
-  function analyzeParticipants(rows) {
-    let total = 0;
-    const bySchool = [];
-    for (const row of rows || []) {
-      if (row.length < 2) continue;
-      try {
-        const n = parseCount(row[1]);
-        total += n;
-        bySchool.push({ school: row[0], participants: n });
-      } catch (_) { /* skip malformed row */ }
-    }
-    return { total_participants: total, by_school: bySchool };
-  }
-
-  function analyzeTaskSolves(scraped, year = CURRENT_YEAR) {
-    const solversCol = year >= 2022 ? 1 : 2; // "Solvers" moved in 2022
-    const out = {};
-    for (const [name, rows] of Object.entries(scraped)) {
-      if (!name.startsWith('Task')) continue;
-      let total = 0;
-      const schools = [];
-      for (const row of rows) {
-        if (row.length <= solversCol) continue;
-        let solvers;
-        try { solvers = parseCount(row[solversCol]); } catch (_) { continue; }
-        if (solvers > 0) { total += solvers; schools.push({ school: row[0], solvers }); }
-      }
-      out[name] = { total_solvers: total, schools };
-    }
-    return out;
-  }
-
-  function calculateSolveRates(participants, taskStats) {
-    const out = {};
-    for (const [name, s] of Object.entries(taskStats)) {
-      const rate = participants > 0 ? (s.total_solvers / participants) * 100 : 0;
-      out[name] = {
-        total_solvers: s.total_solvers, total_participants: participants,
-        solve_rate_percent: Math.round(rate * 100) / 100,
-      };
-    }
-    return out;
-  }
-
   const solveRateColor = (r) => (r >= 25 ? 'good' : r >= 2 ? 'warn' : 'bad');
 
-  async function fetchLeaderboard(year, onProgress = () => {}) {
-    const page = await fetch('/leaderboard', { credentials: 'same-origin' });
-    if (!page.ok) throw new Error(`HTTP ${page.status} from /leaderboard`);
-    const html = await page.text();
-    const m = /xhr\.setRequestHeader\(["']X-CSRFToken["']\s*,\s*["']([^"']+)["']\)/.exec(html);
-    if (!m) throw new Error('No CSRF token found on the leaderboard page.');
-
-    const boards = boardsForYear(year);
-    const scraped = {};
-    let done = 0;
-    await Promise.all(boards.map(async ([x, y, name]) => {
-      const url = year === CURRENT_YEAR ? `/data/board/${x}/${y}` : `/data/histboard/${year}/${x}/${y}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'X-CSRFToken': m[1], 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
-        body: new URLSearchParams({ draw: 1, start: 0, length: -1 }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${name}`);
-      const json = await res.json();
-      if (!json || !Array.isArray(json.data)) throw new Error(`Bad data for ${name}`);
-      scraped[name] = json.data;
-      onProgress(++done, boards.length);
-    }));
-
-    const participants = analyzeParticipants(scraped.Participants);
-    const taskStats = analyzeTaskSolves(scraped, year);
-    return {
-      year, participants_analysis: participants, task_statistics: taskStats,
-      solve_rates: calculateSolveRates(participants.total_participants, taskStats),
-    };
-  }
-
-  const api = {
-    SUCCESS_HASHES_BY_YEAR, YEAR_TASKS, CURRENT_YEAR,
-    taskNumber, parseTimestamp, sha256Hex, toRecord, completionTimestamp, analyzeSubmissions,
-    fetchAllSubmissions, buildExport, NotLoggedInError,
-    taskSortKey, compareTasks, boardsForYear, analyzeParticipants, analyzeTaskSolves,
-    calculateSolveRates, solveRateColor, fetchLeaderboard,
+  root.CbcStats = {
+    SUCCESS_HASHES_BY_YEAR, CURRENT_YEAR, taskNumber, toRecord, analyzeSubmissions, buildExport,
+    compareTasks, solveRateColor,
   };
-
-  /* --------------------------------------------------------------------- UI */
-
-  // The view is built from the site's own Bootstrap 3 markup (navbar item, panel,
-  // table, btn, alert), so it inherits the same fonts, colors and layout as the pages.
-
-  function h(tag, attrs, ...kids) {
-    const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-      else el.setAttribute(k, v);
-    }
-    for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : String(kid));
-    return el;
-  }
-
-  function initUI() {
-    if (document.getElementById('cbc-stats-view')) return;
-    const navList = document.querySelector('ul.nav.navbar-nav:not(.navbar-right)');
-    const pageContainer = document.querySelector('body > .container');
-    if (!navList || !pageContainer) return; // not a regular site page
-
-    let tab = 'submissions';
-    let lastExport = null;
-
-    const heading = h('div', { class: 'panel-heading' });
-    const alertBox = h('div', { class: 'alert alert-info', role: 'status' });
-    const results = h('div');
-    const yearSel = h('select', { class: 'form-control input-sm', style: 'width:auto;display:inline-block' },
-      ...Object.keys(YEAR_TASKS).reverse().map((y) => h('option', { value: y }, y)));
-    const runBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => run() }, 'Load');
-    const dlBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => download() }, 'Download JSON');
-    const tabs = {};
-    const tabList = h('ul', { class: 'nav nav-tabs', style: 'margin-bottom:15px' });
-    for (const [key, label] of [['submissions', 'My Submissions'], ['leaderboard', 'Leaderboard Stats']]) {
-      const a = h('a', { href: '#', onclick: (e) => { e.preventDefault(); setTab(key); } }, label);
-      tabs[key] = h('li', {}, a);
-      tabList.append(tabs[key]);
-    }
-    const controls = h('p', {}, yearSel, ' ', runBtn, ' ', dlBtn);
-
-    const view = h('div', { class: 'container', id: 'cbc-stats-view', hidden: '' },
-      h('div', { class: 'row' },
-        h('div', { class: 'col-md-10 col-md-offset-1' },
-          h('div', { class: 'panel panel-default' }, heading,
-            h('div', { class: 'panel-body' }, tabList, controls, alertBox, results)))));
-    // Bootstrap's .btn / .form-control set `display`, which would override [hidden].
-    document.head.append(h('style', {}, '#cbc-stats-view [hidden], #cbc-stats-view[hidden] { display: none !important; }'));
-    pageContainer.after(view);
-
-    const navItem = h('li', { id: 'cbc-stats-nav' },
-      h('a', { href: '#cbc-stats', title: 'Stats', onclick: (e) => { e.preventDefault(); toggle(true); } }, 'Stats'));
-    navList.append(navItem);
-
-    function toggle(show) {
-      view.hidden = !show;
-      pageContainer.hidden = show;
-      navList.querySelectorAll('li.active').forEach((li) => li.classList.remove('active'));
-      if (show) navItem.classList.add('active');
-      if (show) setTab(tab);
-    }
-
-    function notice(kind, text) {
-      alertBox.className = `alert alert-${kind}`;
-      alertBox.textContent = text;
-    }
-
-    function setTab(t) {
-      tab = t;
-      for (const [k, li] of Object.entries(tabs)) li.className = k === t ? 'active' : '';
-      heading.textContent = t === 'submissions' ? 'My Submission Statistics' : 'Leaderboard Statistics';
-      yearSel.hidden = t !== 'leaderboard';
-      dlBtn.hidden = true;
-      runBtn.textContent = 'Load';
-      results.replaceChildren();
-      notice('info', t === 'submissions'
-        ? 'Shows attempt counts, pass status and time per task for the account logged in on this page. '
-          + 'Answers and responses are never displayed or saved.'
-        : 'Pick a year to see public solve rates per task.');
-    }
-
-    function table(headers, rows, totalRow) {
-      const thead = h('thead', {}, h('tr', {}, headers.map((x, i) => h('th', { class: i ? 'text-right' : '' }, x))));
-      const tbody = h('tbody', {});
-      rows.forEach((r) => tbody.append(h('tr', {}, r.map((c, i) => (c instanceof Node ? c
-        : h('td', { class: i ? 'text-right' : '' }, c))))));
-      if (totalRow) {
-        tbody.append(h('tr', {}, totalRow.map((c, i) => h('td', { class: i ? 'text-right' : '' }, h('strong', {}, c)))));
-      }
-      return h('table', { class: 'table table-striped table-condensed' }, thead, tbody);
-    }
-
-    function download() {
-      if (!lastExport) return;
-      const blob = new Blob([JSON.stringify(lastExport, null, 2)], { type: 'application/json' });
-      const a = h('a', { href: URL.createObjectURL(blob), download: `submission_stats_${CURRENT_YEAR}.json` });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    }
-
-    async function run() {
-      runBtn.disabled = true;
-      notice('info', 'Loading…');
-      results.replaceChildren();
-      dlBtn.hidden = true;
-      try {
-        if (tab === 'submissions') {
-          const recs = await fetchAllSubmissions((n, total) => notice('info', `Loading page ${n} of ${total}…`));
-          if (!recs.length) { notice('warning', 'No submissions found for this account.'); return; }
-          const data = analyzeSubmissions(recs, CURRENT_YEAR);
-          const names = Object.keys(data).sort((a, b) => taskNumber(a) - taskNumber(b));
-          let attempts = 0, hours = 0;
-          const rows = names.map((n) => {
-            const d = data[n];
-            attempts += d.count; hours += d.time_spent_hours;
-            return [`Task ${taskNumber(n)}`, String(d.count),
-              h('td', { class: `text-right ${d.passed ? 'text-success' : 'text-muted'}` }, d.passed ? 'Yes' : 'No'),
-              d.time_spent_hours > 0 ? `${d.time_spent_hours.toFixed(2)}h` : '0h'];
-          });
-          results.append(table(['Task', 'Attempts', 'Passed', 'Time Spent'], rows,
-            ['TOTAL', String(attempts), '', `${hours.toFixed(2)}h`]));
-          notice('success', `${recs.length} submissions · ${hours.toFixed(2)} hours (${(hours / 24).toFixed(1)} days) since start`);
-          lastExport = buildExport(recs, data, CURRENT_YEAR);
-          dlBtn.hidden = false;
-        } else {
-          const year = parseInt(yearSel.value, 10);
-          const r = await fetchLeaderboard(year, (n, total) => notice('info', `Loading board ${n} of ${total}…`));
-          const rows = Object.entries(r.solve_rates).sort(([a], [b]) => compareTasks(a, b)).map(([name, s]) => {
-            const cls = { good: 'text-success', warn: 'text-warning', bad: 'text-danger' }[solveRateColor(s.solve_rate_percent)];
-            return [name,
-              h('td', { class: `text-right ${cls}` }, s.total_solvers.toLocaleString()),
-              h('td', { class: `text-right ${cls}` }, `${s.solve_rate_percent.toFixed(2)}%`)];
-          });
-          results.append(table(['Task', 'Solvers', 'Solve Rate'], rows));
-          notice('success', `${year}: ${r.participants_analysis.total_participants.toLocaleString()} participants · `
-            + `${r.participants_analysis.by_school.length.toLocaleString()} schools`);
-        }
-      } catch (e) {
-        notice('danger', e instanceof NotLoggedInError ? e.message : `Failed: ${e.message}`);
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Reload';
-      }
-    }
-
-    // Any other nav link navigates normally; just make sure our view is not left active.
-    navList.addEventListener('click', (e) => { if (!navItem.contains(e.target)) toggle(false); });
-  }
-
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  // viewer.html embeds this logic and sets the flag; never expose it on the live site.
-  if (root.__CBC_VIEWER__ === true) root.CbcStats = api;
-  if (typeof document !== 'undefined') initUI();
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+})(window);
 </script>
-<!-- END EMBEDDED cbc-stats.user.js -->
 <script>
 (function () {
   'use strict';
@@ -617,7 +293,7 @@
       if (j && Array.isArray(j.submissions)) {                    // raw page saved from the site
         rawPages++;
         for (const sub of j.submissions) records.push(await S.toRecord(sub)); // text is hashed, then dropped
-      } else if (j && j.task_statistics && !j.solve_rates) {      // python / userscript stats
+      } else if (j && j.task_statistics && !j.solve_rates) {      // python tool / viewer stats
         statFiles.push(j);
       } else if (j && j.solve_rates) {
         boards.push(j);
