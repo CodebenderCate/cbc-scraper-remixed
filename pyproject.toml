@@ -21,9 +21,10 @@ dev = [
 [project.scripts]
 cbc-leaderboards = "scrape_leaderboards:main"
 cbc-submissions = "scrape_submissions:main"
+cbc-viewer = "open_viewer:main"
 
 [tool.setuptools]
-py-modules = ["common", "scrape_leaderboards", "scrape_submissions"]
+py-modules = ["common", "open_viewer", "scrape_leaderboards", "scrape_submissions"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

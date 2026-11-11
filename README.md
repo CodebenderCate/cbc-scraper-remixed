@@ -6,7 +6,7 @@
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.8%2B-3776AB)
-![Browser](https://img.shields.io/badge/browser-userscript-00528d)
+![Offline](https://img.shields.io/badge/viewer-offline%20%C2%B7%20no%20network-00528d)
 ![Privacy](https://img.shields.io/badge/answers%20%26%20responses-never%20shown%20or%20saved-2ea44f)
 
 *A remix of [cbc-skibidi/cbc-scraper](https://github.com/cbc-skibidi/cbc-scraper) · [see what changed](#-whats-different-from-the-original)*
@@ -18,7 +18,8 @@
 ## 📑 Contents
 
 - [Overview](#-overview)
-- [Browser userscript (recommended)](#-browser-userscript-recommended)
+- [Offline viewer (recommended)](#-offline-viewer-recommended)
+- [Browser userscript](#-browser-userscript)
 - [Command-line tools](#-command-line-tools)
 - [Privacy](#-privacy)
 - [How time is calculated](#-how-time-is-calculated)
@@ -28,15 +29,41 @@
 
 ## ✨ Overview
 
-| | Browser userscript | Command-line tools |
-|---|---|---|
-| **Where it runs** | On nsa-codebreaker.org, in your browser | Your terminal |
-| **Login** | Uses whoever is **already logged in** — nothing to type | Asks for email and password (or `CBC_EMAIL` / `CBC_PASSWORD`) |
-| **Look** | Native site style (navbar tab + panels) | Rich tables |
-| **Leaderboards** | 2018 – 2026 | 2018 – 2026 |
-| **My submissions** | ✅ | ✅ |
+| | Offline viewer | Browser userscript | Command-line tools |
+|---|---|---|---|
+| **Where it runs** | A local HTML file opened from your drive | On nsa-codebreaker.org | Your terminal |
+| **Network** | **None** (blocked by the page's CSP) | Same-origin requests only | Scrapes the site |
+| **Login** | None: you hand it saved JSON | Uses the account already logged in | Email and password |
+| **Setup** | None | A userscript manager | `pip install` |
+| **Look** | Site-style panels | Native site style | Rich tables |
 
-## 🌐 Browser userscript (recommended)
+## 🖥️ Offline viewer (recommended)
+
+One HTML file that you open from your hard drive. You give it JSON; it shows the stats. It makes no network requests at all: the page carries a content-security-policy that makes the browser refuse them.
+
+### Open it
+
+```bash
+python open_viewer.py          # opens browser/viewer.html in your default browser
+```
+
+`open_viewer.py` uses only the standard library, so no install is needed. After `pip install -e .` the same thing is `cbc-viewer`. You can also double-click [`browser/viewer.html`](browser/viewer.html). Keep it next to `cbc-stats.user.js`, which it reuses.
+
+### Give it data
+
+Drop files onto the page, or click to choose them. You can select several at once and mix types.
+
+| File | How to get it |
+|---|---|
+| **Your submissions** (raw pages) | While logged in, open <https://nsa-codebreaker.org/my-submissions/>, then `/my-submissions/2`, `/3`… and save each page with **Ctrl+S**. Select all of the saved files together. |
+| **Python tool output** | `data/submission_stats_*.json`, `data/leaderboard_stats_*.json`, `data/archived_leaderboards.json` |
+| **Userscript export** | The file from the userscript's **Download JSON** button |
+
+The viewer detects each file's type, shows the matching panels, and can **Download stats JSON** (aggregates only). Raw saved pages contain your submitted answers and the site's responses, so delete them once you've loaded them. The viewer never displays or re-exports that text.
+
+## 🌐 Browser userscript
+
+Prefer to see the stats on the site itself? The script below needs a userscript manager but no files.
 
 The script adds a **Stats** tab to the site's own navigation bar. It reuses the site's Bootstrap markup, so it looks like the rest of the Challenge website.
 
@@ -57,7 +84,7 @@ The script adds a **Stats** tab to the site's own navigation bar. It reuses the 
 
 If you are not logged in, **My Submissions** tells you to log in; it never prompts for credentials.
 
-> **Status:** the leaderboard tab and the logged-out path were tested end-to-end in a real browser against the live site. **My Submissions** for a logged-in account has not been run against a live account, because no credentials were available. It follows the same endpoints as the Python tool and is covered by unit tests with mocked responses.
+> **Status:** the offline viewer was exercised from `file://` in a real browser with sample files: correct stats, no answer text in the page or in its download, and no network requests. The leaderboard tab and the logged-out path were tested end-to-end in a real browser against the live site. **My Submissions** for a logged-in account has not been run against a live account, because no credentials were available. It follows the same endpoints as the Python tool and is covered by unit tests with mocked responses.
 
 ## 💻 Command-line tools
 
@@ -108,10 +135,10 @@ The `data/` directory and local environment files are excluded from Git. Before 
 
 The tools are built so they **cannot** reveal challenge content:
 
-- **No answers or responses are displayed, kept or exported.** The browser script hashes each response with SHA-256 the moment a page is fetched and discards the text and the submitted answer. Only `{task, time, digest}` survives.
+- **No answers or responses are displayed, kept or exported.** The viewer and the userscript hash each response with SHA-256 the moment a page is fetched and discards the text and the submitted answer. Only `{task, time, digest}` survives.
 - **Aggregate output only.** Attempts, pass/fail and time per task. The browser export has no per-submission timeline.
 - **No hints or task content.** Tasks appear only as "Task N". The embedded success values are one-way hashes of the site's success message and cannot be turned back into an answer or a hint.
-- **Nothing leaves your browser.** The userscript makes same-origin requests to nsa-codebreaker.org only, with no third-party calls, analytics or storage.
+- **Nothing leaves your machine.** The offline viewer cannot make network requests at all. The userscript makes same-origin requests to nsa-codebreaker.org only, with no third-party calls, analytics or storage.
 - **No credentials.** The userscript never reads, asks for or stores an email or password.
 
 These properties are covered by tests in [`tests/js/`](tests/js/cbc-stats.test.js).
@@ -142,7 +169,7 @@ Timestamps without an offset from the Codebreaker API are interpreted as UTC. `-
 pip install -e '.[dev]'
 ruff check .          # lint
 pytest                # Python tests
-node --test tests/js/cbc-stats.test.js   # userscript tests
+node --test tests/js/cbc-stats.test.js   # userscript / viewer logic tests
 ```
 
 ## 🔀 What's different from the original
@@ -155,12 +182,14 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 
 | File | Change | Lines |
 |---|---|---|
-| [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js) | 🆕 Browser userscript, using the logged-in session and the site's style | +479 |
+| [`browser/viewer.html`](browser/viewer.html) | 🆕 Offline viewer: opens from disk, reads saved JSON, no network | +198 |
+| [`open_viewer.py`](open_viewer.py) | 🆕 One-step launcher that opens the viewer in your browser | +52 |
+| [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js) | 🆕 Userscript using the logged-in session and the site's style | +481 |
 | [`common.py`](common.py) | 🆕 Shared CSRF, User-Agent, timeout and JSON helpers | +75 |
-| [`tests/`](tests) | 🆕 Python and JavaScript tests | +247 |
+| [`tests/`](tests) | 🆕 Python and JavaScript tests | +266 |
 | [`scrape_leaderboards.py`](scrape_leaderboards.py) | ✏️ Refactored, typed, fixed | +302 / −262 |
 | [`scrape_submissions.py`](scrape_submissions.py) | ✏️ Refactored, typed, fixed | +143 / −114 |
-| [`pyproject.toml`](pyproject.toml) | ✏️ Build system, console commands, dev tools | +26 / −1 |
+| [`pyproject.toml`](pyproject.toml) | ✏️ Build system, console commands, dev tools | +27 / −1 |
 | `README.md` | ✏️ Rewritten | — |
 | `.gitignore` | ♻️ Kept from the original, plus tool caches | +5 |
 | `.gitattributes` | Present in the remix only; unchanged | — |
@@ -193,14 +222,15 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 <details>
 <summary><b>📦 Packaging</b></summary>
 
-- Added `[build-system]` and two console commands: `cbc-leaderboards` and `cbc-submissions`.
+- Added `[build-system]` and three console commands: `cbc-leaderboards`, `cbc-submissions` and `cbc-viewer`.
 - Added a `dev` extra (`pytest`, `ruff`).
 
 </details>
 
 <details>
-<summary><b>🌐 Browser version (new)</b></summary>
+<summary><b>🌐 Browser versions (new)</b></summary>
 
+- **Offline viewer** (`browser/viewer.html`, opened with `open_viewer.py`): reads saved JSON from disk, no network, no login.
 - Runs on nsa-codebreaker.org with the existing session, so **no login input**.
 - Requests `/my-submissions/` with the trailing slash. The bare path 308-redirects to an `http://` URL, which browsers block as mixed content.
 - Looks like the site: a navbar tab plus Bootstrap panels, tables and alerts.

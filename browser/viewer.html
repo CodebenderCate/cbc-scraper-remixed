@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Offline by construction: the browser will refuse every network request from this page. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'">
+<title>Codebreaker Stats Viewer</title>
+<style>
+  :root { --navy:#000c32; --blue:#004e7f; --ok:#3c763d; --warn:#8a6d3b; --bad:#a94442; --link:#337ab7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--navy); color:#333; font:14px/1.43 "Helvetica Neue",Helvetica,Arial,sans-serif; }
+  nav { background:var(--blue); color:#fff; height:50px; display:flex; align-items:center; padding:0 15px;
+        border-bottom:1px solid #00395c; }
+  nav .brand { font-size:18px; } nav .sub { margin-left:auto; font-size:13px; opacity:.8; }
+  .wrap { max-width:1030px; margin:22px auto; padding:0 15px; }
+  .panel { background:#fff; border-radius:3px; margin-bottom:22px; box-shadow:0 1px 1px rgba(0,0,0,.05); }
+  .panel > h2 { margin:0; background:var(--blue); color:#fff; font-size:14px; font-weight:400; padding:10px 15px;
+                border-radius:3px 3px 0 0; }
+  .body { padding:15px; }
+  #drop { border:2px dashed #b8c4cf; border-radius:4px; padding:26px; text-align:center; cursor:pointer; color:#555; }
+  #drop.over { background:#eef5fb; border-color:var(--link); }
+  button, select { font:inherit; font-size:12px; padding:5px 10px; border:1px solid #ccc; border-radius:3px; background:#fff; cursor:pointer; }
+  button.primary { background:var(--blue); border-color:#003a5e; color:#fff; }
+  .alert { padding:12px 15px; border:1px solid; border-radius:4px; margin:12px 0; }
+  .info { background:#d9edf7; border-color:#bce8f1; color:#31708f; }
+  .success { background:#dff0d8; border-color:#d6e9c6; color:var(--ok); }
+  .danger { background:#f2dede; border-color:#ebccd1; color:var(--bad); }
+  .warning { background:#fcf8e3; border-color:#faebcc; color:var(--warn); }
+  table { width:100%; border-collapse:collapse; margin-top:10px; }
+  th { text-align:left; border-bottom:2px solid #ddd; padding:5px; }
+  td { padding:5px; border-top:1px solid #ddd; }
+  tbody tr:nth-child(odd) { background:#f9f9f9; }
+  .r { text-align:right; } .good { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:#999; }
+  tr.total td { font-weight:700; }
+  ol { margin:6px 0 0 18px; padding:0; } code { background:#f4f4f4; padding:1px 4px; border-radius:3px; }
+  .foot { text-align:center; color:#cfd8e3; font-size:12px; margin:26px 0; }
+</style>
+</head>
+<body>
+<nav><span class="brand">Codebreaker Stats Viewer</span><span class="sub">offline · unofficial</span></nav>
+<div class="wrap">
+  <div class="panel">
+    <h2>Open your JSON files</h2>
+    <div class="body">
+      <div id="drop" tabindex="0" role="button">Drop JSON files here, or click to choose them<br>
+        <small>Nothing is uploaded. This page cannot make network requests.</small></div>
+      <input id="file" type="file" accept=".json,application/json" multiple hidden>
+      <div id="msg"></div>
+      <details style="margin-top:10px"><summary>Which files can I use?</summary>
+        <ol>
+          <li><b>Your submissions:</b> while logged in, open <code>nsa-codebreaker.org/my-submissions/</code>, then <code>/2</code>, <code>/3</code>… and save each page (Ctrl+S). Select all of them at once. Answers and responses are hashed on load and never shown.</li>
+          <li><b>Python tool output:</b> <code>data/submission_stats_*.json</code>, <code>leaderboard_stats_*.json</code>, <code>archived_leaderboards.json</code>.</li>
+          <li><b>Userscript export:</b> the JSON from its <i>Download JSON</i> button.</li>
+        </ol></details>
+    </div>
+  </div>
+  <div id="out"></div>
+  <div class="foot">Unofficial tool, not affiliated with the NSA or the Codebreaker Challenge.</div>
+</div>
+<script src="cbc-stats.user.js"></script>
+<script>
+(function () {
+  'use strict';
+  const S = window.CbcStats;
+  const $ = (id) => document.getElementById(id);
+  const out = $('out'), msg = $('msg'), drop = $('drop'), input = $('file');
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+    for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : String(kid));
+    return el;
+  }
+  const note = (kind, text) => { msg.replaceChildren(h('div', { class: `alert ${kind}` }, text)); };
+  const td = (text, cls) => h('td', { class: cls || '' }, text);
+
+  function panel(title, ...content) {
+    return h('div', { class: 'panel' }, h('h2', {}, title), h('div', { class: 'body' }, ...content));
+  }
+
+  function submissionsTable(stats) {
+    const names = Object.keys(stats).sort((a, b) => S.taskNumber(a) - S.taskNumber(b));
+    let attempts = 0, hours = 0;
+    const body = h('tbody');
+    for (const n of names) {
+      const d = stats[n];
+      attempts += d.count; hours += d.time_spent_hours;
+      body.append(h('tr', {}, td(`Task ${S.taskNumber(n)}`), td(String(d.count), 'r'),
+        td(d.passed ? 'Yes' : 'No', `r ${d.passed ? 'good' : 'muted'}`),
+        td(d.time_spent_hours > 0 ? `${d.time_spent_hours.toFixed(2)}h` : '0h', 'r')));
+    }
+    body.append(h('tr', { class: 'total' }, td('TOTAL'), td(String(attempts), 'r'), td(''), td(`${hours.toFixed(2)}h`, 'r')));
+    const head = h('tr', {}, h('th', {}, 'Task'), h('th', { class: 'r' }, 'Attempts'), h('th', { class: 'r' }, 'Passed'),
+      h('th', { class: 'r' }, 'Time Spent'));
+    return { table: h('table', {}, h('thead', {}, head), body), attempts, hours };
+  }
+
+  function leaderboardPanel(r) {
+    const year = r.year ?? '';
+    const p = r.participants_analysis || {};
+    const body = h('tbody');
+    const rows = Object.entries(r.solve_rates || {}).sort(([a], [b]) => S.compareTasks(a, b));
+    for (const [name, s] of rows) {
+      const cls = { good: 'good', warn: 'warn', bad: 'bad' }[S.solveRateColor(s.solve_rate_percent)];
+      body.append(h('tr', {}, td(name), td(s.total_solvers.toLocaleString(), `r ${cls}`),
+        td(`${s.solve_rate_percent.toFixed(2)}%`, `r ${cls}`)));
+    }
+    const head = h('tr', {}, h('th', {}, 'Task'), h('th', { class: 'r' }, 'Solvers'), h('th', { class: 'r' }, 'Solve Rate'));
+    return panel(`Leaderboard ${year}`,
+      h('div', { class: 'alert success' }, `${(p.total_participants || 0).toLocaleString()} participants · `
+        + `${(p.by_school || []).length.toLocaleString()} schools`),
+      h('table', {}, h('thead', {}, head), body));
+  }
+
+  async function readJson(file) {
+    try { return JSON.parse(await file.text()); }
+    catch (_) { throw new Error(`${file.name} is not valid JSON.`); }
+  }
+
+  let session = null; // the last set of raw records, so the year can be switched
+
+  async function load(files) {
+    out.replaceChildren();
+    session = null;
+    const records = [], statFiles = [], boards = [], problems = [];
+    let rawPages = 0;
+    for (const file of files) {
+      let j;
+      try { j = await readJson(file); } catch (e) { problems.push(e.message); continue; }
+      if (j && Array.isArray(j.submissions)) {                    // raw page saved from the site
+        rawPages++;
+        for (const sub of j.submissions) records.push(await S.toRecord(sub)); // text is hashed, then dropped
+      } else if (j && j.task_statistics && !j.solve_rates) {      // python / userscript stats
+        statFiles.push(j);
+      } else if (j && j.solve_rates) {
+        boards.push(j);
+      } else if (j && typeof j === 'object' && Object.values(j).some((v) => v && v.solve_rates)) {
+        Object.values(j).filter((v) => v && v.solve_rates).forEach((v) => boards.push(v)); // archive
+      } else {
+        problems.push(`${file.name}: not a recognised file, skipped.`);
+      }
+    }
+
+    if (records.length) {
+      const seen = new Set();
+      const unique = records.filter((r) => { const k = `${r.task}|${r.at}|${r.digest}`; return !seen.has(k) && seen.add(k); });
+      session = { records: unique, rawPages };
+      renderRaw(S.CURRENT_YEAR);
+    }
+    for (const j of statFiles) {
+      const { table, attempts, hours } = submissionsTable(j.task_statistics);
+      out.append(panel(`My Submission Statistics${j.year ? ` (${j.year})` : ''}`, table,
+        h('div', { class: 'alert info' }, `${attempts} submissions · ${hours.toFixed(2)} hours`)));
+    }
+    boards.sort((a, b) => (b.year || 0) - (a.year || 0)).forEach((b) => out.append(leaderboardPanel(b)));
+
+    if (problems.length) note('warning', problems.join(' '));
+    else if (!out.children.length) note('warning', 'No data found in the selected files.');
+    else note('success', `Loaded ${files.length} file${files.length === 1 ? '' : 's'}.`);
+  }
+
+  function renderRaw(year) {
+    out.querySelector('[data-raw]')?.remove();
+    const { records, rawPages } = session;
+    const data = S.analyzeSubmissions(records, year);
+    const { table, attempts, hours } = submissionsTable(data);
+    const sel = h('select', {}, ...Object.keys(S.SUCCESS_HASHES_BY_YEAR).reverse().map((y) => h('option', { value: y }, y)));
+    sel.value = String(year);
+    sel.addEventListener('change', () => renderRaw(parseInt(sel.value, 10)));
+    const dl = h('button', { class: 'primary', type: 'button' }, 'Download stats JSON');
+    dl.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(S.buildExport(records, data, year), null, 2)], { type: 'application/json' });
+      const a = h('a', { href: URL.createObjectURL(blob), download: `submission_stats_${year}.json` });
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+    const el = panel('My Submission Statistics',
+      h('p', {}, 'Challenge year: ', sel, ' ', dl),
+      table,
+      h('div', { class: 'alert info' }, `${records.length} submissions from ${rawPages} page${rawPages === 1 ? '' : 's'} · `
+        + `${hours.toFixed(2)} hours (${(hours / 24).toFixed(1)} days) since start`));
+    el.setAttribute('data-raw', '');
+    out.prepend(el);
+  }
+
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
+  input.addEventListener('change', () => load([...input.files]));
+  ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => load([...e.dataTransfer.files]));
+
+  if (!S) note('danger', 'cbc-stats.user.js must sit in the same folder as this file. Open this page from disk (file://).');
+})();
+</script>
+</body>
+</html>
