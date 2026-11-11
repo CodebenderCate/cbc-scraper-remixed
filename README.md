@@ -99,7 +99,7 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 
 | File | Change | Lines |
 |---|---|---|
-| [`docs/index.html`](docs/index.html) | 🆕 The viewer: one self-contained page, reads saved JSON, no network | +359 |
+| [`docs/index.html`](docs/index.html) | 🆕 Page with the one-click bookmark that scrapes in the browser | |
 | [`common.py`](common.py) | 🆕 Shared CSRF, User-Agent, timeout and JSON helpers | +75 |
 | [`tests/`](tests) | 🆕 Python tests | +141 |
 | [`scrape_leaderboards.py`](scrape_leaderboards.py) | ✏️ Refactored, typed, fixed | +302 / −262 |
