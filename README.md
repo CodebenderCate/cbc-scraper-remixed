@@ -13,49 +13,12 @@
 
 ---
 
-## ⚡ Automatic: scrape from inside the browser
+## ⚡ Run it
 
-[`browser/cbc-stats.user.js`](browser/cbc-stats.user.js) runs on nsa-codebreaker.org while you are logged in. It fetches all your submission pages and the leaderboards itself, using your existing session, and adds a **Stats** tab to the site. Nothing to download or upload, and no email or password is read.
+1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once.
+2. Log in at <https://nsa-codebreaker.org> and click the bookmark.
 
-**Quick way, no extension (repeat each visit):**
-1. Log in at <https://nsa-codebreaker.org>.
-2. Open the browser console (**F12 → Console**), paste the entire contents of `browser/cbc-stats.user.js`, press Enter. (Chrome/Edge may ask you to type `allow pasting` first.)
-3. Click **Stats** in the top nav, then **Load**.
-
-**Permanent way:** install [Tampermonkey](https://www.tampermonkey.net/), create a new script, paste in the file, and save. The **Stats** tab then appears on every visit.
-
-This works from a private repo and needs no GitHub Pages. It can't live on a Pages site, because browsers stop one website from reading your logged-in session on another.
-
-## 🌐 Offline viewer (manual, from saved files)
-
-No terminal, no install, no login. Open the viewer:
-
-**<https://codebendercate.github.io/cbc-scraper-remixed/>**
-
-It is a single page ([`docs/index.html`](docs/index.html)) that you give JSON files. It shows the stats and nothing else. You can also download that one file and double-click it.
-
-> **Repo owner, one-time setup:** the link above goes live after you enable GitHub Pages. In the repository open **Settings → Pages → Build and deployment**, choose **Deploy from a branch**, pick your default branch and the **`/docs`** folder, then save.
-
-### Give it data
-
-Drop files onto the page, or click to choose them. You can pick several at once.
-
-| File | How to get it |
-|---|---|
-| **Your submissions** | While logged in, open <https://nsa-codebreaker.org/my-submissions/>, then `/my-submissions/2`, `/3`… and save each page with **Ctrl+S**. Select all of them together. |
-| **Leaderboards** | `data/leaderboard_stats_*.json` or `data/archived_leaderboards.json` from the command-line tool below. |
-| **Python tool stats** | `data/submission_stats_*.json` |
-| **Stats JSON** | The file the page's **Download stats JSON** button saves. |
-
-Raw saved submission pages contain your submitted answers and the site's responses, so delete them once you've loaded them. The viewer never displays or re-exports that text.
-
-### 🛡️ Privacy
-
-- **Nothing leaves your browser.** The page carries a content-security-policy that makes the browser refuse every network request, and it contains no code that makes any. Your files are read locally.
-- **No answers or responses are displayed, kept or exported.** Each response is hashed with SHA-256 the moment the file is read, and the text and submitted answer are discarded.
-- **Aggregate output only:** attempts, pass/fail and time per task, labelled "Task N". The embedded success values are one-way hashes of the site's success message and cannot be turned back into an answer or a hint.
-
-> **Status:** tested in a real browser, both from `file://` and over `http://`, with sample files: correct stats, no answer text in the page or in its download, and no network requests. It has not been run on a real account's saved pages, because no credentials were available.
+It reads your data and shows your stats on the site. No downloads, no uploads. The script is [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js).
 
 ## 💻 Command-line tools
 
@@ -136,7 +99,7 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 
 | File | Change | Lines |
 |---|---|---|
-| [`docs/index.html`](docs/index.html) | 🆕 The viewer: one self-contained page, reads saved JSON, no network | +359 |
+| [`docs/index.html`](docs/index.html) | 🆕 Page with the one-click bookmark that scrapes in the browser | |
 | [`common.py`](common.py) | 🆕 Shared CSRF, User-Agent, timeout and JSON helpers | +75 |
 | [`tests/`](tests) | 🆕 Python tests | +141 |
 | [`scrape_leaderboards.py`](scrape_leaderboards.py) | ✏️ Refactored, typed, fixed | +302 / −262 |

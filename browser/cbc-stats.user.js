@@ -472,6 +472,9 @@
 
     // Any other nav link navigates normally; just make sure our view is not left active.
     navList.addEventListener('click', (e) => { if (!navItem.contains(e.target)) toggle(false); });
+
+    // Bookmarklet launch: open the Stats view and load right away.
+    if (root.__CBC_AUTORUN__ === true) { toggle(true); run(); }
   }
 
   if (typeof module === 'object' && module.exports) module.exports = api;
