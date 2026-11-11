@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Offline by construction: the browser will refuse every network request from this page. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'">
+<title>Codebreaker Stats Viewer</title>
+<style>
+  :root { --navy:#000c32; --blue:#004e7f; --ok:#3c763d; --warn:#8a6d3b; --bad:#a94442; --link:#337ab7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--navy); color:#333; font:14px/1.43 "Helvetica Neue",Helvetica,Arial,sans-serif; }
+  nav { background:var(--blue); color:#fff; height:50px; display:flex; align-items:center; padding:0 15px;
+        border-bottom:1px solid #00395c; }
+  nav .brand { font-size:18px; } nav .sub { margin-left:auto; font-size:13px; opacity:.8; }
+  .wrap { max-width:1030px; margin:22px auto; padding:0 15px; }
+  .panel { background:#fff; border-radius:3px; margin-bottom:22px; box-shadow:0 1px 1px rgba(0,0,0,.05); }
+  .panel > h2 { margin:0; background:var(--blue); color:#fff; font-size:14px; font-weight:400; padding:10px 15px;
+                border-radius:3px 3px 0 0; }
+  .body { padding:15px; }
+  #drop { border:2px dashed #b8c4cf; border-radius:4px; padding:26px; text-align:center; cursor:pointer; color:#555; }
+  #drop.over { background:#eef5fb; border-color:var(--link); }
+  button, select { font:inherit; font-size:12px; padding:5px 10px; border:1px solid #ccc; border-radius:3px; background:#fff; cursor:pointer; }
+  button.primary { background:var(--blue); border-color:#003a5e; color:#fff; }
+  .alert { padding:12px 15px; border:1px solid; border-radius:4px; margin:12px 0; }
+  .info { background:#d9edf7; border-color:#bce8f1; color:#31708f; }
+  .success { background:#dff0d8; border-color:#d6e9c6; color:var(--ok); }
+  .danger { background:#f2dede; border-color:#ebccd1; color:var(--bad); }
+  .warning { background:#fcf8e3; border-color:#faebcc; color:var(--warn); }
+  table { width:100%; border-collapse:collapse; margin-top:10px; }
+  th { text-align:left; border-bottom:2px solid #ddd; padding:5px; }
+  td { padding:5px; border-top:1px solid #ddd; }
+  tbody tr:nth-child(odd) { background:#f9f9f9; }
+  .r { text-align:right; } .good { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:#999; }
+  tr.total td { font-weight:700; }
+  ol { margin:6px 0 0 18px; padding:0; } code { background:#f4f4f4; padding:1px 4px; border-radius:3px; }
+  .foot { text-align:center; color:#cfd8e3; font-size:12px; margin:26px 0; }
+</style>
+</head>
+<body>
+<nav><span class="brand">Codebreaker Stats Viewer</span><span class="sub">offline · unofficial</span></nav>
+<div class="wrap">
+  <div class="panel">
+    <h2>Open your JSON files</h2>
+    <div class="body">
+      <div id="drop" tabindex="0" role="button">Drop JSON files here, or click to choose them<br>
+        <small>Nothing is uploaded. This page cannot make network requests.</small></div>
+      <input id="file" type="file" accept=".json,application/json" multiple hidden>
+      <div id="msg"></div>
+      <details style="margin-top:10px"><summary>Which files can I use?</summary>
+        <ol>
+          <li><b>Your submissions:</b> while logged in, open <code>nsa-codebreaker.org/my-submissions/</code>, then <code>/2</code>, <code>/3</code>… and save each page (Ctrl+S). Select all of them at once. Answers and responses are hashed on load and never shown.</li>
+          <li><b>Python tool output:</b> <code>data/submission_stats_*.json</code>, <code>leaderboard_stats_*.json</code>, <code>archived_leaderboards.json</code>.</li>
+          <li><b>Stats JSON</b> you downloaded from this page earlier.</li>
+        </ol></details>
+    </div>
+  </div>
+  <div id="out"></div>
+  <div class="foot">Unofficial tool, not affiliated with the NSA or the Codebreaker Challenge.</div>
+</div>
+<script>
+(function (root) {
+  'use strict';
+
+  // Success digests are SHA-256 hashes of the site's success message. They cannot be
+  // turned back into any answer, hint or task content.
+  // SHA-256 of the exact response text returned for a successful submission.
+  const SUCCESS_HASHES_BY_YEAR = {
+    2025: {
+      task0: '4210a265099e340d98e4b3d04e883245cde32999133c83f3af2931dcc5c440c3',
+      task1: '7e08cced5248f6d7f49d15ab6d410c1acf0aac1a04d5c1345e558b0ed0e86c42',
+      task2: '6f6ea131f6c4a001614adb60fe208e54b1da6dcd4aeef850cf4645dcc3ad0832',
+      task3: '537f4e3753b644d6d682dd43176841d957f970452a65897f72e486a17df3971d',
+      task4: 'c3a7e5b47da78cf8b07b6364f1a79fab02c1d5a6d35f36e04659a2157681af33',
+      task5: '6fa5737d513388d1e067927248ee33f0bef6f5909e3c56d72a0f1054e0a88f24',
+      task6: 'cac8981e08fe56e8b30807e24d5d08d0fab3beea9ef8538e42f036ced3e5052e',
+    },
+    2026: {
+      task0: 'c187208a3f802091a9644693232bb1d0fc17d4bc56f3f2bf0889540e9aec016d',
+      task1: '783b0a6da87dfa968a9b16b67dc065e39b96bda10da87464933cb91126281661',
+      task2: '994b2794914063eb6275f3302c6037079517a5ba7759d47106d32a34f9cc6653',
+      task3: 'd021f80719def7f29e468373039e9d89cc83929dcf30865855a5fcfbb24acc9e',
+      task4: 'e64a1ac613e4b0b6ef895828558b1fcef2df7f63608d0f7ecb30b2e9241e8888',
+      task5: 'e7adfd46116738ca7b09982ab254ef66559743c7ec3c6bc068cb031797e61f75',
+      task6: '67a275eab3056f672c059ca894093d8159e1e6ab3a9d550f0383c495d833b9da',
+      task7: '2acee304937ac154c7d5388460a80d072643c7f4ee63125d09150f966015bf64',
+      task8: 'fc06b0b5eee74903ef6368cede025960ec01f66a636120f101d74fc506742b0e',
+    },
+  };
+  const LAST_TASK_BY_YEAR = { 2025: 7, 2026: 8 };
+  const CURRENT_YEAR = 2026;
+
+
+  const taskNumber = (name) => parseInt(String(name).replace('task', ''), 10);
+
+  // Timestamps without an offset are UTC on the Codebreaker API.
+  function parseTimestamp(value) {
+    let s = String(value).trim().replace(' ', 'T');
+    if (!/(Z|[+-]\d\d:?\d\d)$/i.test(s)) s += 'Z';
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) throw new Error(`Unparseable timestamp: ${value}`);
+    return d;
+  }
+
+  async function sha256Hex(text) {
+    const buf = await root.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Reduce a raw submission to what the stats need. The answer and response text are
+  // hashed here and dropped, so nothing sensitive survives past this function.
+  async function toRecord(sub) {
+    const response = typeof sub.response === 'string' ? sub.response : '';
+    return {
+      task: sub.task,
+      at: sub.at,
+      digest: response ? await sha256Hex(response) : null,
+      failedMsg: response.includes("It didn't work."), // only for the 2025 final task
+    };
+  }
+
+  function completionTimestamp(taskName, records, year = CURRENT_YEAR) {
+    if (year === 2025 && taskName === 'task7') {
+      // The 2025 final-task response hash was never recorded.
+      if (!records.length) return null;
+      const latest = records.reduce((a, b) => (parseTimestamp(b.at) > parseTimestamp(a.at) ? b : a));
+      return latest.digest && !latest.failedMsg ? parseTimestamp(latest.at) : null;
+    }
+    const wanted = (SUCCESS_HASHES_BY_YEAR[year] || {})[taskName];
+    if (!wanted) return null;
+    let best = null;
+    for (const r of records) {
+      if (r.digest !== wanted) continue;
+      const t = parseTimestamp(r.at);
+      if (!best || t < best) best = t;
+    }
+    return best;
+  }
+
+  // Takes records from toRecord(); the result holds only counts, pass/fail and timing.
+  function analyzeSubmissions(records, year = CURRENT_YEAR, now = new Date()) {
+    if (!records.length) return {};
+    const data = {};
+    const byTask = {};
+    for (const rec of records) {
+      const d = (data[rec.task] ||= { count: 0, first_at: null, last_at: null, time_spent_hours: 0 });
+      (byTask[rec.task] ||= []).push(rec);
+      const t = parseTimestamp(rec.at);
+      d.count += 1;
+      if (!d.first_at || t < d.first_at) d.first_at = t;
+      if (!d.last_at || t > d.last_at) d.last_at = t;
+    }
+
+    const names = Object.keys(data).sort((a, b) => taskNumber(a) - taskNumber(b));
+    let latest = names[names.length - 1];
+
+    for (const name of names) {
+      data[name].completed_at = completionTimestamp(name, byTask[name], year);
+      data[name].passed = data[name].completed_at !== null;
+    }
+
+    // If the latest task was passed, add the next one even with no submissions yet.
+    if (latest && data[latest].passed) {
+      const next = `task${taskNumber(latest) + 1}`;
+      if (taskNumber(latest) < LAST_TASK_BY_YEAR[year] && !data[next]) {
+        data[next] = {
+          count: 0, first_at: data[latest].completed_at, last_at: data[latest].completed_at,
+          completed_at: null, time_spent_hours: 0, passed: false,
+        };
+        names.push(next);
+        latest = next;
+      }
+    }
+
+    names.forEach((name, i) => {
+      const d = data[name];
+      const prev = i > 0 ? data[names[i - 1]].completed_at : null;
+      const start = prev || d.first_at;
+      const end = d.completed_at || (name === latest ? now : d.last_at);
+      if (start && end) {
+        d.time_spent_hours = Math.round((Math.max(0, end - start) / 3.6e6) * 100) / 100;
+      }
+    });
+    return data;
+  }
+
+  // Aggregate-only export: per-task counts, pass/fail and timing. No answers, no
+  // response text, and no per-submission timeline.
+  function buildExport(records, taskData, year = CURRENT_YEAR) {
+    const iso = (d) => (d ? d.toISOString() : null);
+    const stats = {};
+    for (const [task, d] of Object.entries(taskData)) {
+      stats[task] = {
+        count: d.count, passed: d.passed, time_spent_hours: d.time_spent_hours,
+        first_at: iso(d.first_at), last_at: iso(d.last_at), completed_at: iso(d.completed_at),
+      };
+    }
+    return { schema_version: 3, year, total_submissions: records.length, task_statistics: stats };
+  }
+
+  function taskSortKey(name) {
+    const part = name.replace('Task ', '');
+    let m;
+    if (/^\d+$/.test(part)) return [parseInt(part, 10), '', 0];
+    if ((m = /^(\d+)([a-z])$/.exec(part))) return [parseInt(m[1], 10), m[2], 0];
+    if ((m = /^([a-z])(\d+)$/.exec(part))) return [0, m[1], parseInt(m[2], 10)];
+    return [999, part, 0];
+  }
+
+  function compareTasks(a, b) {
+    const ka = taskSortKey(a), kb = taskSortKey(b);
+    return ka[0] - kb[0] || (ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0) || ka[2] - kb[2];
+  }
+
+  const solveRateColor = (r) => (r >= 25 ? 'good' : r >= 2 ? 'warn' : 'bad');
+
+  root.CbcStats = {
+    SUCCESS_HASHES_BY_YEAR, CURRENT_YEAR, taskNumber, toRecord, analyzeSubmissions, buildExport,
+    compareTasks, solveRateColor,
+  };
+})(window);
+</script>
+<script>
+(function () {
+  'use strict';
+  const S = window.CbcStats;
+  const $ = (id) => document.getElementById(id);
+  const out = $('out'), msg = $('msg'), drop = $('drop'), input = $('file');
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+    for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : String(kid));
+    return el;
+  }
+  const note = (kind, text) => { msg.replaceChildren(h('div', { class: `alert ${kind}` }, text)); };
+  const td = (text, cls) => h('td', { class: cls || '' }, text);
+
+  function panel(title, ...content) {
+    return h('div', { class: 'panel' }, h('h2', {}, title), h('div', { class: 'body' }, ...content));
+  }
+
+  function submissionsTable(stats) {
+    const names = Object.keys(stats).sort((a, b) => S.taskNumber(a) - S.taskNumber(b));
+    let attempts = 0, hours = 0;
+    const body = h('tbody');
+    for (const n of names) {
+      const d = stats[n];
+      attempts += d.count; hours += d.time_spent_hours;
+      body.append(h('tr', {}, td(`Task ${S.taskNumber(n)}`), td(String(d.count), 'r'),
+        td(d.passed ? 'Yes' : 'No', `r ${d.passed ? 'good' : 'muted'}`),
+        td(d.time_spent_hours > 0 ? `${d.time_spent_hours.toFixed(2)}h` : '0h', 'r')));
+    }
+    body.append(h('tr', { class: 'total' }, td('TOTAL'), td(String(attempts), 'r'), td(''), td(`${hours.toFixed(2)}h`, 'r')));
+    const head = h('tr', {}, h('th', {}, 'Task'), h('th', { class: 'r' }, 'Attempts'), h('th', { class: 'r' }, 'Passed'),
+      h('th', { class: 'r' }, 'Time Spent'));
+    return { table: h('table', {}, h('thead', {}, head), body), attempts, hours };
+  }
+
+  function leaderboardPanel(r) {
+    const year = r.year ?? '';
+    const p = r.participants_analysis || {};
+    const body = h('tbody');
+    const rows = Object.entries(r.solve_rates || {}).sort(([a], [b]) => S.compareTasks(a, b));
+    for (const [name, s] of rows) {
+      const cls = { good: 'good', warn: 'warn', bad: 'bad' }[S.solveRateColor(s.solve_rate_percent)];
+      body.append(h('tr', {}, td(name), td(s.total_solvers.toLocaleString(), `r ${cls}`),
+        td(`${s.solve_rate_percent.toFixed(2)}%`, `r ${cls}`)));
+    }
+    const head = h('tr', {}, h('th', {}, 'Task'), h('th', { class: 'r' }, 'Solvers'), h('th', { class: 'r' }, 'Solve Rate'));
+    return panel(`Leaderboard ${year}`,
+      h('div', { class: 'alert success' }, `${(p.total_participants || 0).toLocaleString()} participants · `
+        + `${(p.by_school || []).length.toLocaleString()} schools`),
+      h('table', {}, h('thead', {}, head), body));
+  }
+
+  async function readJson(file) {
+    try { return JSON.parse(await file.text()); }
+    catch (_) { throw new Error(`${file.name} is not valid JSON.`); }
+  }
+
+  let session = null; // the last set of raw records, so the year can be switched
+
+  async function load(files) {
+    out.replaceChildren();
+    session = null;
+    const records = [], statFiles = [], boards = [], problems = [];
+    let rawPages = 0;
+    for (const file of files) {
+      let j;
+      try { j = await readJson(file); } catch (e) { problems.push(e.message); continue; }
+      if (j && Array.isArray(j.submissions)) {                    // raw page saved from the site
+        rawPages++;
+        for (const sub of j.submissions) records.push(await S.toRecord(sub)); // text is hashed, then dropped
+      } else if (j && j.task_statistics && !j.solve_rates) {      // python tool / viewer stats
+        statFiles.push(j);
+      } else if (j && j.solve_rates) {
+        boards.push(j);
+      } else if (j && typeof j === 'object' && Object.values(j).some((v) => v && v.solve_rates)) {
+        Object.values(j).filter((v) => v && v.solve_rates).forEach((v) => boards.push(v)); // archive
+      } else {
+        problems.push(`${file.name}: not a recognised file, skipped.`);
+      }
+    }
+
+    if (records.length) {
+      const seen = new Set();
+      const unique = records.filter((r) => { const k = `${r.task}|${r.at}|${r.digest}`; return !seen.has(k) && seen.add(k); });
+      session = { records: unique, rawPages };
+      renderRaw(S.CURRENT_YEAR);
+    }
+    for (const j of statFiles) {
+      const { table, attempts, hours } = submissionsTable(j.task_statistics);
+      out.append(panel(`My Submission Statistics${j.year ? ` (${j.year})` : ''}`, table,
+        h('div', { class: 'alert info' }, `${attempts} submissions · ${hours.toFixed(2)} hours`)));
+    }
+    boards.sort((a, b) => (b.year || 0) - (a.year || 0)).forEach((b) => out.append(leaderboardPanel(b)));
+
+    if (problems.length) note('warning', problems.join(' '));
+    else if (!out.children.length) note('warning', 'No data found in the selected files.');
+    else note('success', `Loaded ${files.length} file${files.length === 1 ? '' : 's'}.`);
+  }
+
+  function renderRaw(year) {
+    out.querySelector('[data-raw]')?.remove();
+    const { records, rawPages } = session;
+    const data = S.analyzeSubmissions(records, year);
+    const { table, attempts, hours } = submissionsTable(data);
+    const sel = h('select', {}, ...Object.keys(S.SUCCESS_HASHES_BY_YEAR).reverse().map((y) => h('option', { value: y }, y)));
+    sel.value = String(year);
+    sel.addEventListener('change', () => renderRaw(parseInt(sel.value, 10)));
+    const dl = h('button', { class: 'primary', type: 'button' }, 'Download stats JSON');
+    dl.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(S.buildExport(records, data, year), null, 2)], { type: 'application/json' });
+      const a = h('a', { href: URL.createObjectURL(blob), download: `submission_stats_${year}.json` });
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+    const el = panel('My Submission Statistics',
+      h('p', {}, 'Challenge year: ', sel, ' ', dl),
+      table,
+      h('div', { class: 'alert info' }, `${records.length} submissions from ${rawPages} page${rawPages === 1 ? '' : 's'} · `
+        + `${hours.toFixed(2)} hours (${(hours / 24).toFixed(1)} days) since start`));
+    el.setAttribute('data-raw', '');
+    out.prepend(el);
+  }
+
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
+  input.addEventListener('change', () => load([...input.files]));
+  ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => load([...e.dataTransfer.files]));
+
+  if (!S) note('danger', 'Could not start. Please reload the page.');
+})();
+</script>
+</body>
+</html>

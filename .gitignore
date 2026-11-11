@@ -1,0 +1,26 @@
+# Data files
+data/
+*.log
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Tests / tooling
+.pytest_cache/
+.ruff_cache/
