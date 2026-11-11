@@ -41,13 +41,17 @@
 
 One HTML file that you open from your hard drive. You give it JSON; it shows the stats. It makes no network requests at all: the page carries a content-security-policy that makes the browser refuse them.
 
-### Open it
+### Open it — no terminal needed
 
-```bash
-python open_viewer.py          # opens browser/viewer.html in your default browser
-```
+| Way | Steps |
+|---|---|
+| 🌐 **Straight from the repo** | Open **<https://codebendercate.github.io/cbc-scraper-remixed/>** (GitHub Pages serves [`docs/index.html`](docs/index.html)). |
+| 💾 **One downloaded file** | Download [`browser/viewer.html`](browser/viewer.html) (on GitHub: **Raw → Save As**) and double-click it. It is a single self-contained file. |
+| ⌨️ **Launcher (optional)** | `python open_viewer.py` opens it in your default browser; the same as `cbc-viewer` after `pip install -e .`. |
 
-`open_viewer.py` uses only the standard library, so no install is needed. After `pip install -e .` the same thing is `cbc-viewer`. You can also double-click [`browser/viewer.html`](browser/viewer.html). Keep it next to `cbc-stats.user.js`, which it reuses.
+Either way, your files are read **inside your browser tab**. The hosted page only delivers the HTML: it carries a content-security-policy that blocks every network request, so nothing you drop onto it can be sent anywhere.
+
+> **Repo owner, one-time setup:** the hosted link goes live after you enable Pages. In the repository, go to **Settings → Pages → Build and deployment**, choose **Deploy from a branch**, pick your default branch and the **`/docs`** folder, then save.
 
 ### Give it data
 
@@ -170,6 +174,7 @@ pip install -e '.[dev]'
 ruff check .          # lint
 pytest                # Python tests
 node --test tests/js/cbc-stats.test.js   # userscript / viewer logic tests
+python build_viewer.py                   # re-embed the userscript logic into the viewer after editing it
 ```
 
 ## 🔀 What's different from the original
@@ -182,11 +187,13 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 
 | File | Change | Lines |
 |---|---|---|
-| [`browser/viewer.html`](browser/viewer.html) | 🆕 Offline viewer: opens from disk, reads saved JSON, no network | +198 |
-| [`open_viewer.py`](open_viewer.py) | 🆕 One-step launcher that opens the viewer in your browser | +52 |
+| [`browser/viewer.html`](browser/viewer.html) | 🆕 Offline viewer: one self-contained file, reads saved JSON, no network | +683 |
+| [`docs/index.html`](docs/index.html) | 🆕 Copy of the viewer served by GitHub Pages | +683 |
+| [`build_viewer.py`](build_viewer.py) | 🆕 Embeds the shared logic into the viewer and refreshes the Pages copy | +41 |
+| [`open_viewer.py`](open_viewer.py) | 🆕 Optional launcher that opens the viewer in your browser | +52 |
 | [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js) | 🆕 Userscript using the logged-in session and the site's style | +481 |
 | [`common.py`](common.py) | 🆕 Shared CSRF, User-Agent, timeout and JSON helpers | +75 |
-| [`tests/`](tests) | 🆕 Python and JavaScript tests | +266 |
+| [`tests/`](tests) | 🆕 Python and JavaScript tests | +284 |
 | [`scrape_leaderboards.py`](scrape_leaderboards.py) | ✏️ Refactored, typed, fixed | +302 / −262 |
 | [`scrape_submissions.py`](scrape_submissions.py) | ✏️ Refactored, typed, fixed | +143 / −114 |
 | [`pyproject.toml`](pyproject.toml) | ✏️ Build system, console commands, dev tools | +27 / −1 |
@@ -230,7 +237,7 @@ This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-sk
 <details>
 <summary><b>🌐 Browser versions (new)</b></summary>
 
-- **Offline viewer** (`browser/viewer.html`, opened with `open_viewer.py`): reads saved JSON from disk, no network, no login.
+- **Offline viewer** (`browser/viewer.html`, published as `docs/index.html` for GitHub Pages): a single file that reads saved JSON, with no network, no login and no terminal.
 - Runs on nsa-codebreaker.org with the existing session, so **no login input**.
 - Requests `/my-submissions/` with the trailing slash. The bare path 308-redirects to an `http://` URL, which browsers block as mixed content.
 - Looks like the site: a navbar tab plus Bootstrap panels, tables and alerts.

@@ -475,7 +475,7 @@
   }
 
   if (typeof module === 'object' && module.exports) module.exports = api;
-  // viewer.html opened from disk reuses this logic; never expose it on the live site.
-  if (typeof location !== 'undefined' && location.protocol === 'file:') root.CbcStats = api;
+  // viewer.html embeds this logic and sets the flag; never expose it on the live site.
+  if (root.__CBC_VIEWER__ === true) root.CbcStats = api;
   if (typeof document !== 'undefined') initUI();
 })(typeof globalThis !== 'undefined' ? globalThis : this);
