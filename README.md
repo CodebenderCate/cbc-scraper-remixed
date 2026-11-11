@@ -15,40 +15,10 @@
 
 ## ⚡ Run it
 
-1. Log in at <https://nsa-codebreaker.org>.
-2. Open the console (**F12 → Console**) and paste the contents of [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js).
-3. Click **Stats** in the nav, then **Load**. It reads your data and shows the stats.
+1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once.
+2. Log in at <https://nsa-codebreaker.org> and click the bookmark.
 
-## 🌐 Offline viewer (manual, from saved files)
-
-No terminal, no install, no login. Open the viewer:
-
-**<https://codebendercate.github.io/cbc-scraper-remixed/>**
-
-It is a single page ([`docs/index.html`](docs/index.html)) that you give JSON files. It shows the stats and nothing else. You can also download that one file and double-click it.
-
-> **Repo owner, one-time setup:** the link above goes live after you enable GitHub Pages. In the repository open **Settings → Pages → Build and deployment**, choose **Deploy from a branch**, pick your default branch and the **`/docs`** folder, then save.
-
-### Give it data
-
-Drop files onto the page, or click to choose them. You can pick several at once.
-
-| File | How to get it |
-|---|---|
-| **Your submissions** | While logged in, open <https://nsa-codebreaker.org/my-submissions/>, then `/my-submissions/2`, `/3`… and save each page with **Ctrl+S**. Select all of them together. |
-| **Leaderboards** | `data/leaderboard_stats_*.json` or `data/archived_leaderboards.json` from the command-line tool below. |
-| **Python tool stats** | `data/submission_stats_*.json` |
-| **Stats JSON** | The file the page's **Download stats JSON** button saves. |
-
-Raw saved submission pages contain your submitted answers and the site's responses, so delete them once you've loaded them. The viewer never displays or re-exports that text.
-
-### 🛡️ Privacy
-
-- **Nothing leaves your browser.** The page carries a content-security-policy that makes the browser refuse every network request, and it contains no code that makes any. Your files are read locally.
-- **No answers or responses are displayed, kept or exported.** Each response is hashed with SHA-256 the moment the file is read, and the text and submitted answer are discarded.
-- **Aggregate output only:** attempts, pass/fail and time per task, labelled "Task N". The embedded success values are one-way hashes of the site's success message and cannot be turned back into an answer or a hint.
-
-> **Status:** tested in a real browser, both from `file://` and over `http://`, with sample files: correct stats, no answer text in the page or in its download, and no network requests. It has not been run on a real account's saved pages, because no credentials were available.
+It reads your data and shows your stats on the site. No downloads, no uploads. The script is [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js).
 
 ## 💻 Command-line tools
 
