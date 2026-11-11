@@ -13,27 +13,38 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import json
-import os
+
+from __future__ import annotations
+
 import argparse
-import math
-import re
 import getpass
 import hashlib
-from pathlib import Path
-from datetime import datetime, timezone
+import json
+import math
+import os
+import sys
 from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import urlparse
+
 import requests
-from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+from rich.table import Table
 
-console = Console()
+from common import (
+    BASE_URL,
+    DEFAULT_TIMEOUT,
+    USER_AGENT,
+    console,
+    data_path,
+    fetch_csrf_token,
+    write_json,
+)
 
-# Create data directory
-DATA_DIR = Path("data")
-DATA_DIR.mkdir(exist_ok=True)
+SUBMISSIONS_URL = f"{BASE_URL}/my-submissions"
+LOGIN_URL = f"{BASE_URL}/login"
 
 # SHA-256 of the exact response text returned for a successful submission.
 # Keep each year's messages separate: the challenge changes them annually.
@@ -62,12 +73,21 @@ SUCCESS_HASHES_BY_YEAR = {
 CURRENT_YEAR = max(SUCCESS_HASHES_BY_YEAR)
 LAST_TASK_BY_YEAR = {2025: 7, 2026: 8}
 
-def parse_timestamp(value):
+
+def task_number(task_name: str) -> int:
+    """Return the numeric part of a task key such as ``'task7'``."""
+    return int(task_name.replace('task', ''))
+
+
+def parse_timestamp(value: str) -> datetime:
     """Submission timestamps without an offset are UTC on the Codebreaker API."""
     timestamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
     return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
 
-def completion_timestamp(task_name, submissions, year=CURRENT_YEAR):
+
+def completion_timestamp(
+    task_name: str, submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
+) -> Optional[datetime]:
     """Return the first successful submission time, or None."""
     if year == 2025 and task_name == 'task7':
         # The 2025 final-task response hash was not recorded by the original scraper.
@@ -87,41 +107,27 @@ def completion_timestamp(task_name, submissions, year=CURRENT_YEAR):
     ]
     return min(matches) if matches else None
 
-def check_task_passed(task_name, submissions, year=CURRENT_YEAR):
+
+def check_task_passed(
+    task_name: str, submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
+) -> bool:
     """Return whether any submission has this year's successful response."""
     return completion_timestamp(task_name, submissions, year) is not None
 
-def login():
+
+def login() -> requests.Session:
     """Log in to NSA Codebreaker using environment variables or prompts"""
     console.print("[dim]Logging in to NSA Codebreaker...[/dim]")
 
     # Get credentials from environment variables or prompt
-    email = os.environ.get('CBC_EMAIL')
-    password = os.environ.get('CBC_PASSWORD')
+    email = os.environ.get('CBC_EMAIL') or input("Email: ")
+    password = os.environ.get('CBC_PASSWORD') or getpass.getpass("Password: ")
 
-    if not email:
-        email = input("Email: ")
-
-    if not password:
-        password = getpass.getpass("Password: ")
-
-    # Create session
     session = requests.Session()
+    headers = {'User-Agent': USER_AGENT}
 
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
-    }
-
-    # Get home page or leaderboard to extract CSRF token (same as leaderboard scraper)
-    response = session.get('https://nsa-codebreaker.org/leaderboard', headers=headers)
-    response.raise_for_status()
-
-    # Extract CSRF token from JavaScript (same pattern as leaderboard scraper)
-    csrf_match = re.search(r'xhr\.setRequestHeader\(["\']X-CSRFToken["\']\s*,\s*["\']([^"\']+)["\']\)', response.text)
-    if not csrf_match:
-        raise ValueError("Could not find CSRF token")
-
-    csrf_token = csrf_match.group(1)
+    # The CSRF token comes from the leaderboard page (same as the leaderboard scraper)
+    csrf_token = fetch_csrf_token(session, timeout=DEFAULT_TIMEOUT)
 
     # POST login credentials
     login_data = {
@@ -132,24 +138,34 @@ def login():
         'submit': 'Login'
     }
 
-    response = session.post('https://nsa-codebreaker.org/login', data=login_data, headers=headers, allow_redirects=True)
+    response = session.post(
+        LOGIN_URL, data=login_data, headers=headers, allow_redirects=True, timeout=DEFAULT_TIMEOUT
+    )
     response.raise_for_status()
 
-    # Check if login was successful
-    if 'email' in response.text and 'password' in response.text and 'type="submit"' in response.text:
+    # A rejected login re-renders the login page; a successful one redirects away from it.
+    if urlparse(response.url).path.rstrip('/') == urlparse(LOGIN_URL).path:
         raise ValueError("Login failed - check credentials")
 
     console.print("[green]Logged in successfully[/green]")
     return session
 
-def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-submissions"):
+
+def get_json_page(session: requests.Session, url: str) -> Dict[str, Any]:
+    """GET one submissions page and decode it as JSON."""
+    response = session.get(url, timeout=DEFAULT_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def scrape_all_submissions(
+    session: requests.Session, base_url: str = SUBMISSIONS_URL
+) -> List[Dict[str, Any]]:
     """Scrape all submission pages with progress bar"""
-    all_submissions = []
+    all_submissions: List[Dict[str, Any]] = []
 
     # Start with the base page
-    response = session.get(base_url)
-    response.raise_for_status()
-    data = response.json()
+    data = get_json_page(session, base_url)
 
     if not data:
         console.print("[red]Failed to get initial submissions data[/red]")
@@ -177,10 +193,7 @@ def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-sub
         # Continue with numbered pages while there's a next page
         page = 2
         while data.get('next') and page <= total_pages:
-            page_url = f"{base_url}/{page}"
-            response = session.get(page_url)
-            response.raise_for_status()
-            data = response.json()
+            data = get_json_page(session, f"{base_url}/{page}")
 
             if not data:
                 console.print(f"[red]Failed to get page {page}, stopping[/red]")
@@ -192,11 +205,14 @@ def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-sub
 
     return all_submissions
 
-def analyze_submissions(submissions, year=CURRENT_YEAR):
+
+def analyze_submissions(
+    submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
+) -> Dict[str, Dict[str, Any]]:
     """Analyze submissions to get stats per task"""
     if not submissions:
         return {}
-    task_data = defaultdict(lambda: {
+    task_data: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
         'submissions': [],
         'count': 0,
         'first_at': None,
@@ -207,13 +223,10 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
     # Group submissions by task
     for sub in submissions:
         task = sub['task']
-        at = sub['at']
+        timestamp = parse_timestamp(sub['at'])
 
         task_data[task]['submissions'].append(sub)
         task_data[task]['count'] += 1
-
-        # Parse timestamp
-        timestamp = parse_timestamp(at)
 
         if task_data[task]['first_at'] is None or timestamp < task_data[task]['first_at']:
             task_data[task]['first_at'] = timestamp
@@ -223,20 +236,22 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
 
     # Calculate time spent
     # Sort tasks by number to process in order
-    sorted_task_names = sorted(task_data.keys(), key=lambda x: int(x.replace('task', '')))
+    sorted_task_names = sorted(task_data.keys(), key=task_number)
     now = datetime.now(timezone.utc)
     latest_task = sorted_task_names[-1] if sorted_task_names else None
 
     # Check which tasks were passed using response message hashes
     task_passed = {}
     for task in sorted_task_names:
-        task_data[task]['completed_at'] = completion_timestamp(task, task_data[task]['submissions'], year)
+        task_data[task]['completed_at'] = completion_timestamp(
+            task, task_data[task]['submissions'], year
+        )
         task_passed[task] = task_data[task]['completed_at'] is not None
         task_data[task]['passed'] = task_passed[task]
 
     # If the latest task with submissions was passed, add the next task (even if no submissions yet)
     if latest_task and task_passed.get(latest_task, False):
-        latest_task_num = int(latest_task.replace('task', ''))
+        latest_task_num = task_number(latest_task)
         if latest_task_num < LAST_TASK_BY_YEAR[year]:
             next_task = f'task{latest_task_num + 1}'
             if next_task not in task_data:
@@ -251,7 +266,7 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
                     'passed': False
                 }
                 sorted_task_names.append(next_task)
-                sorted_task_names.sort(key=lambda x: int(x.replace('task', '')))
+                sorted_task_names.sort(key=task_number)
                 task_passed[next_task] = False
                 latest_task = next_task
 
@@ -267,10 +282,11 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
 
     return dict(task_data)
 
-def display_results(task_data):
+
+def display_results(task_data: Dict[str, Dict[str, Any]]) -> None:
     """Display results using rich"""
     # Sort tasks by task number
-    sorted_tasks = sorted(task_data.keys(), key=lambda x: int(x.replace('task', '')))
+    sorted_tasks = sorted(task_data.keys(), key=task_number)
 
     # Create table
     table = Table(title="NSA Codebreaker Submission Statistics", show_header=True, header_style="bold magenta")
@@ -280,7 +296,7 @@ def display_results(task_data):
     table.add_column("Time Spent", justify="right", style="green")
 
     total_attempts = 0
-    total_hours = 0
+    total_hours = 0.0
 
     for task in sorted_tasks:
         data = task_data[task]
@@ -288,10 +304,9 @@ def display_results(task_data):
         total_hours += data['time_spent_hours']
 
         time_spent = f"{data['time_spent_hours']:.2f}h" if data['time_spent_hours'] > 0 else "0h"
-        task_number = task.replace('task', '')
 
         table.add_row(
-            task_number,
+            str(task_number(task)),
             str(data['count']),
             "Yes" if data['passed'] else "No",
             time_spent
@@ -320,7 +335,13 @@ def display_results(task_data):
         border_style="green"
     ))
 
-def save_results(submissions, task_data, filename=None, year=CURRENT_YEAR):
+
+def save_results(
+    submissions: Sequence[Dict[str, Any]],
+    task_data: Dict[str, Dict[str, Any]],
+    filename: Optional[str] = None,
+    year: int = CURRENT_YEAR,
+) -> None:
     """Save task statistics and a response-free submission timeline."""
     filename = filename or f"submission_stats_{year}.json"
     # Convert datetime objects to strings for JSON serialization
@@ -345,79 +366,87 @@ def save_results(submissions, task_data, filename=None, year=CURRENT_YEAR):
         ]
     }
 
-    filepath = DATA_DIR / filename
-    with open(filepath, 'w') as f:
-        json.dump(results, f, indent=2)
-    print(f"Results saved to {filepath}")
+    filepath = write_json(filename, results)
+    console.print(f"[green]Results saved to {filepath}[/green]")
 
-def main():
+
+def display_cached(year: int) -> int:
+    """Load a saved snapshot for ``year`` and display it. Returns a process exit code."""
+    filepath = data_path(f'submission_stats_{year}.json')
+    if year == 2025 and not filepath.exists():
+        filepath = data_path('submission_stats.json')
+    console.print(f"[cyan]Loading results from {filepath}...[/cyan]")
+    try:
+        with open(filepath, 'r') as f:
+            results = json.load(f)
+    except FileNotFoundError:
+        console.print(f"[red]Error: {filepath} not found. Run without --display to scrape first.[/red]")
+        return 1
+    except json.JSONDecodeError:
+        console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
+        return 1
+
+    task_data = results.get('task_statistics', {})
+    if not task_data or not all('passed' in data for data in task_data.values()):
+        # Older caches need the original responses to calculate pass/fail.
+        submissions = results.get('all_submissions', [])
+        if not submissions:
+            console.print("[red]No submission statistics found in JSON file![/red]")
+            return 1
+        console.print("[yellow]Legacy cache contains raw submissions; rerun the scraper to replace it.[/yellow]")
+        task_data = analyze_submissions(submissions, year)
+
+    console.print(f"[green]Loaded {results.get('total_submissions', 0)} submissions from file[/green]")
+    display_results(task_data)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Scrape NSA Codebreaker submissions')
     parser.add_argument('--display', action='store_true', help='Display results from existing JSON without scraping')
     parser.add_argument('--year', type=int, choices=sorted(SUCCESS_HASHES_BY_YEAR), default=CURRENT_YEAR,
                         help='Challenge year for cached data (live submissions are for the current year)')
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if not args.display and args.year != CURRENT_YEAR:
         parser.error('Live submissions are available only for the current challenge year')
 
     # If display flag is set, just load and display existing results
     if args.display:
-        filepath = DATA_DIR / f'submission_stats_{args.year}.json'
-        if args.year == 2025 and not filepath.exists():
-            filepath = DATA_DIR / 'submission_stats.json'
-        console.print(f"[cyan]Loading results from {filepath}...[/cyan]")
-        try:
-            with open(filepath, 'r') as f:
-                results = json.load(f)
-
-            task_data = results.get('task_statistics', {})
-            if not task_data or not all('passed' in data for data in task_data.values()):
-                # Older caches need the original responses to calculate pass/fail.
-                submissions = results.get('all_submissions', [])
-                if not submissions:
-                    console.print("[red]No submission statistics found in JSON file![/red]")
-                    return
-                console.print("[yellow]Legacy cache contains raw submissions; rerun the scraper to replace it.[/yellow]")
-                task_data = analyze_submissions(submissions, args.year)
-
-            console.print(f"[green]Loaded {results.get('total_submissions', 0)} submissions from file[/green]")
-
-            # Display results
-            display_results(task_data)
-
-        except FileNotFoundError:
-            console.print(f"[red]Error: {filepath} not found. Run without --display to scrape first.[/red]")
-        except json.JSONDecodeError:
-            console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
-        return
+        return display_cached(args.year)
 
     console.print("[bold cyan]Starting NSA Codebreaker submissions scraper...[/bold cyan]\n")
 
-    # Log in and get session
     try:
         session = login()
-    except ValueError as e:
+    except (ValueError, requests.RequestException) as e:
         console.print(f"[red]Login failed: {e}[/red]")
-        return
+        return 1
 
-    # Scrape all submissions
     console.print()
-    submissions = scrape_all_submissions(session)
+    try:
+        submissions = scrape_all_submissions(session)
+    except (ValueError, requests.RequestException) as e:
+        console.print(f"[red]Could not fetch submissions: {e}[/red]")
+        return 1
 
     if not submissions:
         console.print("[red]No submissions found![/red]")
-        return
+        return 1
 
     console.print(f"\n[green]Found {len(submissions)} total submissions[/green]\n")
 
-    # Analyze submissions
+    # Analyze, display and save
     task_data = analyze_submissions(submissions, args.year)
-
-    # Display results
     display_results(task_data)
-
-    # Save results
     save_results(submissions, task_data, year=args.year)
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

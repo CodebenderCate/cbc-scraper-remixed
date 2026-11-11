@@ -1,0 +1,2117 @@
+diff --git a/remixed/.gitattributes b/remixed/.gitattributes
+new file mode 100644
+index 0000000..dfe0770
+--- /dev/null
++++ b/remixed/.gitattributes
+@@ -0,0 +1,2 @@
++# Auto detect text files and perform LF normalization
++* text=auto
+diff --git a/original/.gitignore b/remixed/.gitignore
+index fb5e8df..509d2f8 100644
+--- a/original/.gitignore
++++ b/remixed/.gitignore
+@@ -20,3 +20,8 @@ __pycache__/
+ build/
+ dist/
+ *.egg-info/
++
++# Tests / tooling
++.pytest_cache/
++.ruff_cache/
++node_modules/
+diff --git a/remixed/browser/cbc-stats.user.js b/remixed/browser/cbc-stats.user.js
+new file mode 100644
+index 0000000..72b4f17
+--- /dev/null
++++ b/remixed/browser/cbc-stats.user.js
+@@ -0,0 +1,479 @@
++// ==UserScript==
++// @name         NSA Codebreaker Stats
++// @namespace    https://github.com/CodebenderCate/cbc-scraper-remixed
++// @version      0.1.0
++// @description  Submission and leaderboard stats for whoever is logged into nsa-codebreaker.org. No login prompts; nothing leaves your browser.
++// @match        https://nsa-codebreaker.org/*
++// @run-at       document-idle
++// @grant        none
++// ==/UserScript==
++
++// Runs on nsa-codebreaker.org itself, so requests carry the session you are already
++// logged in with. No email or password is ever read, typed or stored.
++// Port of scrape_submissions.py / scrape_leaderboards.py.
++//
++// Privacy: submitted answers and response text are reduced to a one-way SHA-256 digest
++// the moment each page is fetched. They are never displayed, kept, exported or sent
++// anywhere; the script only makes same-origin requests. Only counts, pass/fail and
++// timing are shown. The success digests below are hashes of the site's success
++// message and cannot be turned back into any answer, hint or task content.
++
++(function (root) {
++  'use strict';
++
++  /* ------------------------------------------------------------------ data */
++
++  // SHA-256 of the exact response text returned for a successful submission.
++  const SUCCESS_HASHES_BY_YEAR = {
++    2025: {
++      task0: '4210a265099e340d98e4b3d04e883245cde32999133c83f3af2931dcc5c440c3',
++      task1: '7e08cced5248f6d7f49d15ab6d410c1acf0aac1a04d5c1345e558b0ed0e86c42',
++      task2: '6f6ea131f6c4a001614adb60fe208e54b1da6dcd4aeef850cf4645dcc3ad0832',
++      task3: '537f4e3753b644d6d682dd43176841d957f970452a65897f72e486a17df3971d',
++      task4: 'c3a7e5b47da78cf8b07b6364f1a79fab02c1d5a6d35f36e04659a2157681af33',
++      task5: '6fa5737d513388d1e067927248ee33f0bef6f5909e3c56d72a0f1054e0a88f24',
++      task6: 'cac8981e08fe56e8b30807e24d5d08d0fab3beea9ef8538e42f036ced3e5052e',
++    },
++    2026: {
++      task0: 'c187208a3f802091a9644693232bb1d0fc17d4bc56f3f2bf0889540e9aec016d',
++      task1: '783b0a6da87dfa968a9b16b67dc065e39b96bda10da87464933cb91126281661',
++      task2: '994b2794914063eb6275f3302c6037079517a5ba7759d47106d32a34f9cc6653',
++      task3: 'd021f80719def7f29e468373039e9d89cc83929dcf30865855a5fcfbb24acc9e',
++      task4: 'e64a1ac613e4b0b6ef895828558b1fcef2df7f63608d0f7ecb30b2e9241e8888',
++      task5: 'e7adfd46116738ca7b09982ab254ef66559743c7ec3c6bc068cb031797e61f75',
++      task6: '67a275eab3056f672c059ca894093d8159e1e6ab3a9d550f0383c495d833b9da',
++      task7: '2acee304937ac154c7d5388460a80d072643c7f4ee63125d09150f966015bf64',
++      task8: 'fc06b0b5eee74903ef6368cede025960ec01f66a636120f101d74fc506742b0e',
++    },
++  };
++  const LAST_TASK_BY_YEAR = { 2025: 7, 2026: 8 };
++  const CURRENT_YEAR = 2026;
++
++  const nums = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
++  const tasks = (list) => list.map((t) => `Task ${t}`);
++  const YEAR_TASKS = {
++    2018: tasks(nums(0, 7)),
++    2019: tasks([1, 2, 3, 4, 5, '6a', '6b', 7]),
++    2020: tasks(nums(1, 9)),
++    2021: tasks(nums(0, 10)),
++    2022: tasks([0, 'a1', 'a2', 'b1', 'b2', 5, 6, 7, 8, 9]),
++    2023: tasks(nums(0, 9)),
++    2024: tasks(nums(0, 7)),
++    2025: tasks(nums(0, 7)),
++    2026: tasks(nums(0, 8)),
++  };
++
++  /* ------------------------------------------------------------ submissions */
++
++  class NotLoggedInError extends Error {}
++
++  const taskNumber = (name) => parseInt(String(name).replace('task', ''), 10);
++
++  // Timestamps without an offset are UTC on the Codebreaker API.
++  function parseTimestamp(value) {
++    let s = String(value).trim().replace(' ', 'T');
++    if (!/(Z|[+-]\d\d:?\d\d)$/i.test(s)) s += 'Z';
++    const d = new Date(s);
++    if (Number.isNaN(d.getTime())) throw new Error(`Unparseable timestamp: ${value}`);
++    return d;
++  }
++
++  async function sha256Hex(text) {
++    const buf = await root.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
++    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
++  }
++
++  // Reduce a raw submission to what the stats need. The answer and response text are
++  // hashed here and dropped, so nothing sensitive survives past this function.
++  async function toRecord(sub) {
++    const response = typeof sub.response === 'string' ? sub.response : '';
++    return {
++      task: sub.task,
++      at: sub.at,
++      digest: response ? await sha256Hex(response) : null,
++      failedMsg: response.includes("It didn't work."), // only for the 2025 final task
++    };
++  }
++
++  function completionTimestamp(taskName, records, year = CURRENT_YEAR) {
++    if (year === 2025 && taskName === 'task7') {
++      // The 2025 final-task response hash was never recorded.
++      if (!records.length) return null;
++      const latest = records.reduce((a, b) => (parseTimestamp(b.at) > parseTimestamp(a.at) ? b : a));
++      return latest.digest && !latest.failedMsg ? parseTimestamp(latest.at) : null;
++    }
++    const wanted = (SUCCESS_HASHES_BY_YEAR[year] || {})[taskName];
++    if (!wanted) return null;
++    let best = null;
++    for (const r of records) {
++      if (r.digest !== wanted) continue;
++      const t = parseTimestamp(r.at);
++      if (!best || t < best) best = t;
++    }
++    return best;
++  }
++
++  // Takes records from toRecord(); the result holds only counts, pass/fail and timing.
++  function analyzeSubmissions(records, year = CURRENT_YEAR, now = new Date()) {
++    if (!records.length) return {};
++    const data = {};
++    const byTask = {};
++    for (const rec of records) {
++      const d = (data[rec.task] ||= { count: 0, first_at: null, last_at: null, time_spent_hours: 0 });
++      (byTask[rec.task] ||= []).push(rec);
++      const t = parseTimestamp(rec.at);
++      d.count += 1;
++      if (!d.first_at || t < d.first_at) d.first_at = t;
++      if (!d.last_at || t > d.last_at) d.last_at = t;
++    }
++
++    const names = Object.keys(data).sort((a, b) => taskNumber(a) - taskNumber(b));
++    let latest = names[names.length - 1];
++
++    for (const name of names) {
++      data[name].completed_at = completionTimestamp(name, byTask[name], year);
++      data[name].passed = data[name].completed_at !== null;
++    }
++
++    // If the latest task was passed, add the next one even with no submissions yet.
++    if (latest && data[latest].passed) {
++      const next = `task${taskNumber(latest) + 1}`;
++      if (taskNumber(latest) < LAST_TASK_BY_YEAR[year] && !data[next]) {
++        data[next] = {
++          count: 0, first_at: data[latest].completed_at, last_at: data[latest].completed_at,
++          completed_at: null, time_spent_hours: 0, passed: false,
++        };
++        names.push(next);
++        latest = next;
++      }
++    }
++
++    names.forEach((name, i) => {
++      const d = data[name];
++      const prev = i > 0 ? data[names[i - 1]].completed_at : null;
++      const start = prev || d.first_at;
++      const end = d.completed_at || (name === latest ? now : d.last_at);
++      if (start && end) {
++        d.time_spent_hours = Math.round((Math.max(0, end - start) / 3.6e6) * 100) / 100;
++      }
++    });
++    return data;
++  }
++
++  // Same-origin fetch: the browser attaches the logged-in session automatically.
++  async function getJson(url) {
++    let res;
++    try {
++      res = await fetch(url, { credentials: 'same-origin' });
++    } catch (_) {
++      throw new Error(`Could not reach ${url}. Check your connection and that you are logged in.`);
++    }
++    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
++    const text = await res.text();
++    try {
++      return JSON.parse(text);
++    } catch (_) {
++      throw new NotLoggedInError('Could not read your submissions. Log in to nsa-codebreaker.org in this tab, then try again.');
++    }
++  }
++
++  async function fetchAllSubmissions(onProgress = () => {}) {
++    // Trailing slash matters: the bare path redirects to an http:// URL, which the
++    // browser blocks as mixed content.
++    const base = '/my-submissions/';
++    let page = await getJson(base);
++    if (!page || typeof page !== 'object' || !Array.isArray(page.submissions)) {
++      throw new NotLoggedInError('Unexpected response. Log in to nsa-codebreaker.org in this tab, then try again.');
++    }
++    const all = await Promise.all(page.submissions.map(toRecord));
++    const totalPages = Math.ceil((page.total_count || 0) / (page.per_page || 10));
++    onProgress(1, totalPages);
++    for (let n = 2; page.next && n <= totalPages; n++) {
++      page = await getJson(`${base}${n}`);
++      all.push(...(await Promise.all((page.submissions || []).map(toRecord))));
++      onProgress(n, totalPages);
++    }
++    return all;
++  }
++
++  // Aggregate-only export: per-task counts, pass/fail and timing. No answers, no
++  // response text, and no per-submission timeline.
++  function buildExport(records, taskData, year = CURRENT_YEAR) {
++    const iso = (d) => (d ? d.toISOString() : null);
++    const stats = {};
++    for (const [task, d] of Object.entries(taskData)) {
++      stats[task] = {
++        count: d.count, passed: d.passed, time_spent_hours: d.time_spent_hours,
++        first_at: iso(d.first_at), last_at: iso(d.last_at), completed_at: iso(d.completed_at),
++      };
++    }
++    return { schema_version: 3, year, total_submissions: records.length, task_statistics: stats };
++  }
++
++  /* ------------------------------------------------------------ leaderboard */
++
++  function taskSortKey(name) {
++    const part = name.replace('Task ', '');
++    let m;
++    if (/^\d+$/.test(part)) return [parseInt(part, 10), '', 0];
++    if ((m = /^(\d+)([a-z])$/.exec(part))) return [parseInt(m[1], 10), m[2], 0];
++    if ((m = /^([a-z])(\d+)$/.exec(part))) return [0, m[1], parseInt(m[2], 10)];
++    return [999, part, 0];
++  }
++
++  function compareTasks(a, b) {
++    const ka = taskSortKey(a), kb = taskSortKey(b);
++    return ka[0] - kb[0] || (ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0) || ka[2] - kb[2];
++  }
++
++  const parseCount = (v) => {
++    const n = typeof v === 'string' ? parseInt(v.replace(/,/g, ''), 10) : Math.trunc(Number(v));
++    if (Number.isNaN(n)) throw new TypeError('not a number');
++    return n;
++  };
++
++  function boardsForYear(year) {
++    const names = YEAR_TASKS[year];
++    const board = [[1, 0, 'Participants']];
++    names.forEach((name, i) => board.push(year <= 2021 ? [2, i, name] : [3 + i, 0, name]));
++    return board;
++  }
++
++  function analyzeParticipants(rows) {
++    let total = 0;
++    const bySchool = [];
++    for (const row of rows || []) {
++      if (row.length < 2) continue;
++      try {
++        const n = parseCount(row[1]);
++        total += n;
++        bySchool.push({ school: row[0], participants: n });
++      } catch (_) { /* skip malformed row */ }
++    }
++    return { total_participants: total, by_school: bySchool };
++  }
++
++  function analyzeTaskSolves(scraped, year = CURRENT_YEAR) {
++    const solversCol = year >= 2022 ? 1 : 2; // "Solvers" moved in 2022
++    const out = {};
++    for (const [name, rows] of Object.entries(scraped)) {
++      if (!name.startsWith('Task')) continue;
++      let total = 0;
++      const schools = [];
++      for (const row of rows) {
++        if (row.length <= solversCol) continue;
++        let solvers;
++        try { solvers = parseCount(row[solversCol]); } catch (_) { continue; }
++        if (solvers > 0) { total += solvers; schools.push({ school: row[0], solvers }); }
++      }
++      out[name] = { total_solvers: total, schools };
++    }
++    return out;
++  }
++
++  function calculateSolveRates(participants, taskStats) {
++    const out = {};
++    for (const [name, s] of Object.entries(taskStats)) {
++      const rate = participants > 0 ? (s.total_solvers / participants) * 100 : 0;
++      out[name] = {
++        total_solvers: s.total_solvers, total_participants: participants,
++        solve_rate_percent: Math.round(rate * 100) / 100,
++      };
++    }
++    return out;
++  }
++
++  const solveRateColor = (r) => (r >= 25 ? 'good' : r >= 2 ? 'warn' : 'bad');
++
++  async function fetchLeaderboard(year, onProgress = () => {}) {
++    const page = await fetch('/leaderboard', { credentials: 'same-origin' });
++    if (!page.ok) throw new Error(`HTTP ${page.status} from /leaderboard`);
++    const html = await page.text();
++    const m = /xhr\.setRequestHeader\(["']X-CSRFToken["']\s*,\s*["']([^"']+)["']\)/.exec(html);
++    if (!m) throw new Error('No CSRF token found on the leaderboard page.');
++
++    const boards = boardsForYear(year);
++    const scraped = {};
++    let done = 0;
++    await Promise.all(boards.map(async ([x, y, name]) => {
++      const url = year === CURRENT_YEAR ? `/data/board/${x}/${y}` : `/data/histboard/${year}/${x}/${y}`;
++      const res = await fetch(url, {
++        method: 'POST',
++        credentials: 'same-origin',
++        headers: { 'X-CSRFToken': m[1], 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
++        body: new URLSearchParams({ draw: 1, start: 0, length: -1 }),
++      });
++      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${name}`);
++      const json = await res.json();
++      if (!json || !Array.isArray(json.data)) throw new Error(`Bad data for ${name}`);
++      scraped[name] = json.data;
++      onProgress(++done, boards.length);
++    }));
++
++    const participants = analyzeParticipants(scraped.Participants);
++    const taskStats = analyzeTaskSolves(scraped, year);
++    return {
++      year, participants_analysis: participants, task_statistics: taskStats,
++      solve_rates: calculateSolveRates(participants.total_participants, taskStats),
++    };
++  }
++
++  const api = {
++    SUCCESS_HASHES_BY_YEAR, YEAR_TASKS, CURRENT_YEAR,
++    taskNumber, parseTimestamp, sha256Hex, toRecord, completionTimestamp, analyzeSubmissions,
++    fetchAllSubmissions, buildExport, NotLoggedInError,
++    taskSortKey, compareTasks, boardsForYear, analyzeParticipants, analyzeTaskSolves,
++    calculateSolveRates, solveRateColor, fetchLeaderboard,
++  };
++
++  /* --------------------------------------------------------------------- UI */
++
++  // The view is built from the site's own Bootstrap 3 markup (navbar item, panel,
++  // table, btn, alert), so it inherits the same fonts, colors and layout as the pages.
++
++  function h(tag, attrs, ...kids) {
++    const el = document.createElement(tag);
++    for (const [k, v] of Object.entries(attrs || {})) {
++      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
++      else el.setAttribute(k, v);
++    }
++    for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : String(kid));
++    return el;
++  }
++
++  function initUI() {
++    if (document.getElementById('cbc-stats-view')) return;
++    const navList = document.querySelector('ul.nav.navbar-nav:not(.navbar-right)');
++    const pageContainer = document.querySelector('body > .container');
++    if (!navList || !pageContainer) return; // not a regular site page
++
++    let tab = 'submissions';
++    let lastExport = null;
++
++    const heading = h('div', { class: 'panel-heading' });
++    const alertBox = h('div', { class: 'alert alert-info', role: 'status' });
++    const results = h('div');
++    const yearSel = h('select', { class: 'form-control input-sm', style: 'width:auto;display:inline-block' },
++      ...Object.keys(YEAR_TASKS).reverse().map((y) => h('option', { value: y }, y)));
++    const runBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => run() }, 'Load');
++    const dlBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => download() }, 'Download JSON');
++    const tabs = {};
++    const tabList = h('ul', { class: 'nav nav-tabs', style: 'margin-bottom:15px' });
++    for (const [key, label] of [['submissions', 'My Submissions'], ['leaderboard', 'Leaderboard Stats']]) {
++      const a = h('a', { href: '#', onclick: (e) => { e.preventDefault(); setTab(key); } }, label);
++      tabs[key] = h('li', {}, a);
++      tabList.append(tabs[key]);
++    }
++    const controls = h('p', {}, yearSel, ' ', runBtn, ' ', dlBtn);
++
++    const view = h('div', { class: 'container', id: 'cbc-stats-view', hidden: '' },
++      h('div', { class: 'row' },
++        h('div', { class: 'col-md-10 col-md-offset-1' },
++          h('div', { class: 'panel panel-default' }, heading,
++            h('div', { class: 'panel-body' }, tabList, controls, alertBox, results)))));
++    // Bootstrap's .btn / .form-control set `display`, which would override [hidden].
++    document.head.append(h('style', {}, '#cbc-stats-view [hidden], #cbc-stats-view[hidden] { display: none !important; }'));
++    pageContainer.after(view);
++
++    const navItem = h('li', { id: 'cbc-stats-nav' },
++      h('a', { href: '#cbc-stats', title: 'Stats', onclick: (e) => { e.preventDefault(); toggle(true); } }, 'Stats'));
++    navList.append(navItem);
++
++    function toggle(show) {
++      view.hidden = !show;
++      pageContainer.hidden = show;
++      navList.querySelectorAll('li.active').forEach((li) => li.classList.remove('active'));
++      if (show) navItem.classList.add('active');
++      if (show) setTab(tab);
++    }
++
++    function notice(kind, text) {
++      alertBox.className = `alert alert-${kind}`;
++      alertBox.textContent = text;
++    }
++
++    function setTab(t) {
++      tab = t;
++      for (const [k, li] of Object.entries(tabs)) li.className = k === t ? 'active' : '';
++      heading.textContent = t === 'submissions' ? 'My Submission Statistics' : 'Leaderboard Statistics';
++      yearSel.hidden = t !== 'leaderboard';
++      dlBtn.hidden = true;
++      runBtn.textContent = 'Load';
++      results.replaceChildren();
++      notice('info', t === 'submissions'
++        ? 'Shows attempt counts, pass status and time per task for the account logged in on this page. '
++          + 'Answers and responses are never displayed or saved.'
++        : 'Pick a year to see public solve rates per task.');
++    }
++
++    function table(headers, rows, totalRow) {
++      const thead = h('thead', {}, h('tr', {}, headers.map((x, i) => h('th', { class: i ? 'text-right' : '' }, x))));
++      const tbody = h('tbody', {});
++      rows.forEach((r) => tbody.append(h('tr', {}, r.map((c, i) => (c instanceof Node ? c
++        : h('td', { class: i ? 'text-right' : '' }, c))))));
++      if (totalRow) {
++        tbody.append(h('tr', {}, totalRow.map((c, i) => h('td', { class: i ? 'text-right' : '' }, h('strong', {}, c)))));
++      }
++      return h('table', { class: 'table table-striped table-condensed' }, thead, tbody);
++    }
++
++    function download() {
++      if (!lastExport) return;
++      const blob = new Blob([JSON.stringify(lastExport, null, 2)], { type: 'application/json' });
++      const a = h('a', { href: URL.createObjectURL(blob), download: `submission_stats_${CURRENT_YEAR}.json` });
++      a.click();
++      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
++    }
++
++    async function run() {
++      runBtn.disabled = true;
++      notice('info', 'Loading…');
++      results.replaceChildren();
++      dlBtn.hidden = true;
++      try {
++        if (tab === 'submissions') {
++          const recs = await fetchAllSubmissions((n, total) => notice('info', `Loading page ${n} of ${total}…`));
++          if (!recs.length) { notice('warning', 'No submissions found for this account.'); return; }
++          const data = analyzeSubmissions(recs, CURRENT_YEAR);
++          const names = Object.keys(data).sort((a, b) => taskNumber(a) - taskNumber(b));
++          let attempts = 0, hours = 0;
++          const rows = names.map((n) => {
++            const d = data[n];
++            attempts += d.count; hours += d.time_spent_hours;
++            return [`Task ${taskNumber(n)}`, String(d.count),
++              h('td', { class: `text-right ${d.passed ? 'text-success' : 'text-muted'}` }, d.passed ? 'Yes' : 'No'),
++              d.time_spent_hours > 0 ? `${d.time_spent_hours.toFixed(2)}h` : '0h'];
++          });
++          results.append(table(['Task', 'Attempts', 'Passed', 'Time Spent'], rows,
++            ['TOTAL', String(attempts), '', `${hours.toFixed(2)}h`]));
++          notice('success', `${recs.length} submissions · ${hours.toFixed(2)} hours (${(hours / 24).toFixed(1)} days) since start`);
++          lastExport = buildExport(recs, data, CURRENT_YEAR);
++          dlBtn.hidden = false;
++        } else {
++          const year = parseInt(yearSel.value, 10);
++          const r = await fetchLeaderboard(year, (n, total) => notice('info', `Loading board ${n} of ${total}…`));
++          const rows = Object.entries(r.solve_rates).sort(([a], [b]) => compareTasks(a, b)).map(([name, s]) => {
++            const cls = { good: 'text-success', warn: 'text-warning', bad: 'text-danger' }[solveRateColor(s.solve_rate_percent)];
++            return [name,
++              h('td', { class: `text-right ${cls}` }, s.total_solvers.toLocaleString()),
++              h('td', { class: `text-right ${cls}` }, `${s.solve_rate_percent.toFixed(2)}%`)];
++          });
++          results.append(table(['Task', 'Solvers', 'Solve Rate'], rows));
++          notice('success', `${year}: ${r.participants_analysis.total_participants.toLocaleString()} participants · `
++            + `${r.participants_analysis.by_school.length.toLocaleString()} schools`);
++        }
++      } catch (e) {
++        notice('danger', e instanceof NotLoggedInError ? e.message : `Failed: ${e.message}`);
++      } finally {
++        runBtn.disabled = false;
++        runBtn.textContent = 'Reload';
++      }
++    }
++
++    // Any other nav link navigates normally; just make sure our view is not left active.
++    navList.addEventListener('click', (e) => { if (!navItem.contains(e.target)) toggle(false); });
++  }
++
++  if (typeof module === 'object' && module.exports) module.exports = api;
++  if (typeof document !== 'undefined') initUI();
++})(typeof globalThis !== 'undefined' ? globalThis : this);
+diff --git a/remixed/common.py b/remixed/common.py
+new file mode 100644
+index 0000000..f3249b2
+--- /dev/null
++++ b/remixed/common.py
+@@ -0,0 +1,75 @@
++# Copyright (C) 2025 code-zm
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++"""Helpers shared by the leaderboard and submissions scrapers."""
++
++from __future__ import annotations
++
++import json
++import re
++from pathlib import Path
++from typing import Any
++
++import requests
++from rich.console import Console
++
++console = Console()
++
++BASE_URL = "https://nsa-codebreaker.org"
++LEADERBOARD_URL = f"{BASE_URL}/leaderboard"
++USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
++DEFAULT_TIMEOUT = 30
++
++# The CSRF token is embedded in the page's inline JavaScript.
++CSRF_PATTERN = re.compile(
++    r'xhr\.setRequestHeader\(["\']X-CSRFToken["\']\s*,\s*["\']([^"\']+)["\']\)'
++)
++
++# Relative on purpose: it is only created when something is saved.
++DATA_DIR = Path("data")
++
++
++def data_path(filename: str) -> Path:
++    """Return the path of a file inside the data directory (without creating it)."""
++    return DATA_DIR / filename
++
++
++def write_json(filename: str, data: Any) -> Path:
++    """Write ``data`` as JSON into the data directory, creating it on demand."""
++    filepath = data_path(filename)
++    filepath.parent.mkdir(parents=True, exist_ok=True)
++    with open(filepath, "w") as f:
++        json.dump(data, f, indent=2)
++    return filepath
++
++
++def extract_csrf_token(response: requests.Response) -> str:
++    """Pull the CSRF token out of a page, raising ValueError if it is missing."""
++    match = CSRF_PATTERN.search(response.text)
++    if not match:
++        raise ValueError(
++            f"No CSRF token found at {response.url} "
++            f"(content type: {response.headers.get('Content-Type', 'unknown')})."
++        )
++    return match.group(1)
++
++
++def fetch_csrf_token(session: requests.Session, timeout: int = 20) -> str:
++    """Load the leaderboard page with ``session`` and return its CSRF token."""
++    response = session.get(
++        LEADERBOARD_URL, headers={"User-Agent": USER_AGENT}, timeout=timeout
++    )
++    response.raise_for_status()
++    return extract_csrf_token(response)
+diff --git a/original/pyproject.toml b/remixed/pyproject.toml
+index dc6b93e..a385cfa 100644
+--- a/original/pyproject.toml
++++ b/remixed/pyproject.toml
+@@ -1,3 +1,7 @@
++[build-system]
++requires = ["setuptools>=61"]
++build-backend = "setuptools.build_meta"
++
+ [project]
+ name = "cbc_scraper"
+ version = "0.1.0"
+@@ -8,5 +12,26 @@ dependencies = [
+     "requests==2.32.5",
+ ]
+ 
++[project.optional-dependencies]
++dev = [
++    "pytest>=7",
++    "ruff>=0.5",
++]
++
++[project.scripts]
++cbc-leaderboards = "scrape_leaderboards:main"
++cbc-submissions = "scrape_submissions:main"
++
+ [tool.setuptools]
+-py-modules = ["scrape_leaderboards", "scrape_submissions"]
++py-modules = ["common", "scrape_leaderboards", "scrape_submissions"]
++
++[tool.pytest.ini_options]
++testpaths = ["tests"]
++pythonpath = ["."]
++
++[tool.ruff]
++line-length = 125
++target-version = "py38"
++
++[tool.ruff.lint]
++select = ["E", "F", "I", "B"]
+diff --git a/original/scrape_leaderboards.py b/remixed/scrape_leaderboards.py
+index 68738d8..31bde75 100644
+--- a/original/scrape_leaderboards.py
++++ b/remixed/scrape_leaderboards.py
+@@ -13,23 +13,32 @@
+ # You should have received a copy of the GNU General Public License
+ # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ 
+-import requests
++from __future__ import annotations
++
++import argparse
+ import json
+ import re
+-import argparse
+ import sys
+-from pathlib import Path
+ from concurrent.futures import ThreadPoolExecutor, as_completed
+-from rich.console import Console
+-from rich.table import Table
++from typing import Any, Dict, List, Optional, Sequence, Tuple
++
++import requests
+ from rich.panel import Panel
+-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
++from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
++from rich.table import Table
+ 
+-console = Console()
++from common import (
++    BASE_URL,
++    DEFAULT_TIMEOUT,
++    LEADERBOARD_URL,
++    USER_AGENT,
++    console,
++    data_path,
++    fetch_csrf_token,
++    write_json,
++)
+ 
+-# Create data directory
+-DATA_DIR = Path("data")
+-DATA_DIR.mkdir(exist_ok=True)
++BoardSpec = Tuple[int, int, str]
+ 
+ # Task names for each year
+ YEAR_TASKS = {
+@@ -57,70 +66,74 @@ DEFAULT_FILE = f"leaderboard_stats_{CURRENT_YEAR}.json"
+ # Post-2022 format: Board 3+
+ #   - Participants: board 1/0
+ #   - Tasks: board 3/0, 4/0, 5/0, ... (X/0 where X increments per task)
+-PRE_2022_BOARD_FORMAT = lambda tasks: [(1, 0, "Participants")] + [(2, i, name) for i, name in enumerate(tasks)]
+-POST_2022_BOARD_FORMAT = lambda tasks: [(1, 0, "Participants")] + [(3 + i, 0, name) for i, name in enumerate(tasks)]
++def pre_2022_board_format(tasks: Sequence[str]) -> List[BoardSpec]:
++    """Board coordinates for 2018-2021: tasks live at 2/0, 2/1, 2/2, ..."""
++    return [(1, 0, "Participants")] + [(2, i, name) for i, name in enumerate(tasks)]
+ 
+-# Generate configs
+-YEAR_TASK_CONFIGS = {}
+-for year, tasks in YEAR_TASKS.items():
+-    if year <= 2021:
+-        YEAR_TASK_CONFIGS[year] = PRE_2022_BOARD_FORMAT(tasks)
+-    else:
+-        YEAR_TASK_CONFIGS[year] = POST_2022_BOARD_FORMAT(tasks)
+ 
+-def get_tokens():
+-    """Get the CSRF token and any cookies from the leaderboard page."""
+-    url = "https://nsa-codebreaker.org/leaderboard"
++def post_2022_board_format(tasks: Sequence[str]) -> List[BoardSpec]:
++    """Board coordinates for 2022 onward: tasks live at 3/0, 4/0, 5/0, ..."""
++    return [(1, 0, "Participants")] + [(3 + i, 0, name) for i, name in enumerate(tasks)]
+ 
+-    headers = {
+-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
+-    }
+ 
++# Generate configs
++YEAR_TASK_CONFIGS: Dict[int, List[BoardSpec]] = {
++    year: pre_2022_board_format(tasks) if year <= 2021 else post_2022_board_format(tasks)
++    for year, tasks in YEAR_TASKS.items()
++}
++
++def get_tokens() -> Tuple[Dict[str, str], str]:
++    """Get the CSRF token and any cookies from the leaderboard page."""
+     console.print("[dim]Fetching session and CSRF token...[/dim]")
+ 
+     session = requests.Session()
+-    response = session.get(url, headers=headers, timeout=20)
+-    response.raise_for_status()
+-
+-    csrf_match = re.search(
+-        r'xhr\.setRequestHeader\(["\']X-CSRFToken["\']\s*,\s*["\']([^"\']+)["\']\)',
+-        response.text,
+-    )
+-    if not csrf_match:
+-        raise ValueError(
+-            f"No CSRF token found at {response.url} "
+-            f"(content type: {response.headers.get('Content-Type', 'unknown')})."
+-        )
++    csrf_token = fetch_csrf_token(session)
+ 
+     console.print("[green]CSRF token acquired[/green]")
+-    return session.cookies.get_dict(), csrf_match.group(1)
++    return session.cookies.get_dict(), csrf_token
+ 
+-def fetch_table_data(board_x, board_y, session_cookies, csrf_token, year=None):
++
++def fetch_table_data(
++    board_x: int,
++    board_y: int,
++    session_cookies: Dict[str, str],
++    csrf_token: str,
++    year: Optional[int] = None,
++) -> Any:
+     """Fetch data from the API endpoint"""
+     if year is not None and year != CURRENT_YEAR:
+-        url = f"https://nsa-codebreaker.org/data/histboard/{year}/{board_x}/{board_y}"
++        url = f"{BASE_URL}/data/histboard/{year}/{board_x}/{board_y}"
+     else:
+-        url = f"https://nsa-codebreaker.org/data/board/{board_x}/{board_y}"
++        url = f"{BASE_URL}/data/board/{board_x}/{board_y}"
+ 
+     headers = {
+-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+-        'X-CSRFToken': csrf_token,
+-        'X-Requested-With': 'XMLHttpRequest',
+-        'Accept': 'application/json, text/javascript, */*; q=0.01',
+-        'Referer': 'https://nsa-codebreaker.org/leaderboard'
++        "User-Agent": USER_AGENT,
++        "X-CSRFToken": csrf_token,
++        "X-Requested-With": "XMLHttpRequest",
++        "Accept": "application/json, text/javascript, */*; q=0.01",
++        "Referer": LEADERBOARD_URL,
+     }
+ 
+     payload = {
+-        'draw': 1,
+-        'start': 0,
+-        'length': -1  # -1 means get all records
++        "draw": 1,
++        "start": 0,
++        "length": -1,  # -1 means get all records
+     }
+ 
+-    response = requests.post(url, headers=headers, cookies=session_cookies, data=payload, timeout=30)
++    response = requests.post(
++        url, headers=headers, cookies=session_cookies, data=payload, timeout=DEFAULT_TIMEOUT
++    )
+     response.raise_for_status()
+     return response.json()
+ 
+-def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progress=None, task_id=None):
++
++def scrape_leaderboard(
++    year: Optional[int] = None,
++    session_cookies: Optional[Dict[str, str]] = None,
++    csrf_token: Optional[str] = None,
++    progress: Optional[Progress] = None,
++    task_id: Optional[Any] = None,
++) -> Tuple[Dict[str, list], Dict[str, str], str]:
+     """Scrape the NSA Codebreaker leaderboard for a specific year"""
+     # Get tokens if not provided
+     if session_cookies is None or csrf_token is None:
+@@ -129,7 +142,7 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
+     year_label = year if year is not None else CURRENT_YEAR
+ 
+     # Dictionary to store all scraped data
+-    scraped_data = {}
++    scraped_data: Dict[str, list] = {}
+     failed_tables = []
+ 
+     # Get task configuration for this year
+@@ -139,7 +152,9 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
+     with ThreadPoolExecutor(max_workers=10) as executor:
+         # Submit all fetch tasks
+         future_to_table = {
+-            executor.submit(fetch_table_data, board_x, board_y, session_cookies, csrf_token, year): table_name
++            executor.submit(
++                fetch_table_data, board_x, board_y, session_cookies, csrf_token, year
++            ): table_name
+             for board_x, board_y, table_name in tables_to_scrape
+         }
+ 
+@@ -148,8 +163,8 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
+             table_name = future_to_table[future]
+             try:
+                 api_response = future.result()
+-                if isinstance(api_response, dict) and isinstance(api_response.get('data'), list):
+-                    scraped_data[table_name] = api_response['data']
++                if isinstance(api_response, dict) and isinstance(api_response.get("data"), list):
++                    scraped_data[table_name] = api_response["data"]
+                 else:
+                     failed_tables.append(table_name)
+             except Exception as e:
+@@ -157,14 +172,26 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
+                 failed_tables.append(table_name)
+ 
+             if progress and task_id is not None:
+-                progress.update(task_id, advance=1, description=f"[cyan]Year {year_label}: {table_name}")
++                progress.update(
++                    task_id, advance=1, description=f"[cyan]Year {year_label}: {table_name}"
++                )
+ 
+     if failed_tables:
+-        raise RuntimeError(f"Failed to fetch {len(failed_tables)} leaderboard table(s) for {year_label}")
++        raise RuntimeError(
++            f"Failed to fetch {len(failed_tables)} leaderboard table(s) for {year_label}"
++        )
+ 
+     return scraped_data, session_cookies, csrf_token
+ 
+-def analyze_participants(participants_data):
++
++def parse_count(value: Any) -> int:
++    """Parse an integer that may arrive as a string with thousands separators."""
++    if isinstance(value, str):
++        return int(value.replace(",", ""))
++    return int(value)
++
++
++def analyze_participants(participants_data: Sequence[Sequence[Any]]) -> Dict[str, Any]:
+     """Analyze participants data to get total counts"""
+     if not participants_data:
+         return {"total_participants": 0, "by_school": []}
+@@ -174,26 +201,19 @@ def analyze_participants(participants_data):
+ 
+     for row in participants_data:
+         if len(row) >= 2:
+-            school_name = row[0]
+             try:
+-                if isinstance(row[1], str):
+-                    participant_count = int(row[1].replace(',', ''))
+-                else:
+-                    participant_count = int(row[1])
+-                total_participants += participant_count
+-                school_data.append({
+-                    'school': school_name,
+-                    'participants': participant_count
+-                })
++                participant_count = parse_count(row[1])
+             except (ValueError, TypeError):
+                 continue
++            total_participants += participant_count
++            school_data.append({"school": row[0], "participants": participant_count})
+ 
+-    return {
+-        "total_participants": total_participants,
+-        "by_school": school_data
+-    }
++    return {"total_participants": total_participants, "by_school": school_data}
+ 
+-def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
++
++def analyze_task_solves_from_individual_boards(
++    scraped_data: Dict[str, Sequence[Sequence[Any]]], year: int = CURRENT_YEAR
++) -> Dict[str, Dict[str, Any]]:
+     """Analyze task solve data from individual task boards
+ 
+     Column structure by year:
+@@ -202,15 +222,9 @@ def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
+     """
+     task_stats = {}
+ 
+-    # Determine which column has "Solvers" based on year
+-    if year >= 2022:
+-        # 2022-2026: Solvers is column 1
+-        solvers_col = 1
+-        school_col = 0
+-    else:
+-        # 2018-2021: Solvers is column 2
+-        solvers_col = 2
+-        school_col = 0
++    # The school is always the first column; "Solvers" moved in 2022.
++    school_col = 0
++    solvers_col = 1 if year >= 2022 else 2
+ 
+     # Process each task board
+     for board_name, board_data in scraped_data.items():
+@@ -226,32 +240,22 @@ def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
+                 continue
+ 
+             try:
+-                # Get solvers from appropriate column
+-                solvers_value = row[solvers_col]
+-
+-                if isinstance(solvers_value, str):
+-                    solvers = int(solvers_value.replace(',', ''))
+-                else:
+-                    solvers = int(solvers_value)
+-
+-                if solvers > 0:
+-                    total_solvers += solvers
+-                    school_name = row[school_col] if len(row) > school_col else "Unknown"
+-                    schools.append({
+-                        'school': school_name,
+-                        'solvers': solvers
+-                    })
+-            except (ValueError, TypeError, IndexError):
++                solvers = parse_count(row[solvers_col])
++            except (ValueError, TypeError):
+                 continue
+ 
+-        task_stats[board_name] = {
+-            "total_solvers": total_solvers,
+-            "schools": schools
+-        }
++            if solvers > 0:
++                total_solvers += solvers
++                schools.append({"school": row[school_col], "solvers": solvers})
++
++        task_stats[board_name] = {"total_solvers": total_solvers, "schools": schools}
+ 
+     return task_stats
+ 
+-def calculate_solve_rates(participants_total, task_stats):
++
++def calculate_solve_rates(
++    participants_total: int, task_stats: Dict[str, Dict[str, Any]]
++) -> Dict[str, Dict[str, Any]]:
+     """Calculate solve rates for each task"""
+     solve_rates = {}
+ 
+@@ -262,23 +266,23 @@ def calculate_solve_rates(participants_total, task_stats):
+         solve_rates[task_name] = {
+             "total_solvers": total_solvers,
+             "total_participants": participants_total,
+-            "solve_rate_percent": round(solve_rate, 2)
++            "solve_rate_percent": round(solve_rate, 2),
+         }
+ 
+     return solve_rates
+ 
+-def save_results(data, filename="leaderboard_stats.json"):
++
++def save_results(data: Dict[str, Any], filename: str = "leaderboard_stats.json") -> None:
+     """Save results to JSON file"""
+-    filepath = DATA_DIR / filename
+-    with open(filepath, 'w') as f:
+-        json.dump(data, f, indent=2)
++    filepath = write_json(filename, data)
+     console.print(f"[green]Results saved to {filepath}[/green]")
+ 
+-def load_archived_data():
++
++def load_archived_data() -> Dict[str, Any]:
+     """Load archived leaderboard data"""
+-    filepath = DATA_DIR / 'archived_leaderboards.json'
++    filepath = data_path("archived_leaderboards.json")
+     try:
+-        with open(filepath, 'r') as f:
++        with open(filepath, "r") as f:
+             return json.load(f)
+     except FileNotFoundError:
+         return {}
+@@ -286,14 +290,14 @@ def load_archived_data():
+         console.print(f"[yellow]Warning: {filepath} is corrupted, starting fresh[/yellow]")
+         return {}
+ 
+-def save_archived_data(archive):
++
++def save_archived_data(archive: Dict[str, Any]) -> None:
+     """Save archived leaderboard data"""
+-    filepath = DATA_DIR / 'archived_leaderboards.json'
+-    with open(filepath, 'w') as f:
+-        json.dump(archive, f, indent=2)
++    filepath = write_json("archived_leaderboards.json", archive)
+     console.print(f"[green]Archived data saved to {filepath}[/green]")
+ 
+-def display_summary(total_participants, total_schools, year=CURRENT_YEAR):
++
++def display_summary(total_participants: int, total_schools: int, year: int = CURRENT_YEAR) -> None:
+     """Display overall summary statistics"""
+     summary_text = f"""
+ [bold cyan]NSA Codebreaker Challenge Statistics ({year})[/bold cyan]
+@@ -303,7 +307,8 @@ def display_summary(total_participants, total_schools, year=CURRENT_YEAR):
+     """
+     console.print(Panel(summary_text, title="Challenge Overview", border_style="blue"))
+ 
+-def task_sort_key(task_name):
++
++def task_sort_key(task_name: str) -> Tuple[int, str, int]:
+     """Create sort key for task names to handle variants like 6a, 6b, a1, b2, etc."""
+     # Extract the part after "Task "
+     task_part = task_name.replace("Task ", "")
+@@ -314,34 +319,39 @@ def task_sort_key(task_name):
+     # "a1" -> (0, 'a', 1) - special case for 2022, comes after Task 0
+     # "b2" -> (0, 'b', 2) - special case for 2022
+ 
+-    # Try to match patterns
+     if task_part.isdigit():
+         # Simple number: "5"
+-        return (int(task_part), '', 0)
+-    elif re.match(r'^\d+[a-z]$', task_part):
++        return (int(task_part), "", 0)
++    if re.match(r"^\d+[a-z]$", task_part):
+         # Number followed by letter: "6a"
+-        num = int(task_part[:-1])
+-        letter = task_part[-1]
+-        return (num, letter, 0)
+-    elif re.match(r'^[a-z]\d+$', task_part):
+-        # Letter followed by number: "a1", "b2" (2022 format)
+-        letter = task_part[0]
+-        num = int(task_part[1:])
+-        # Put these between 0 and 5
+-        return (0, letter, num)
+-    else:
+-        # Fallback
+-        return (999, task_part, 0)
++        return (int(task_part[:-1]), task_part[-1], 0)
++    if re.match(r"^[a-z]\d+$", task_part):
++        # Letter followed by number: "a1", "b2" (2022 format); sorts between 0 and 5
++        return (0, task_part[0], int(task_part[1:]))
++    # Fallback
++    return (999, task_part, 0)
+ 
+-def display_solve_rates(solve_rates):
++
++def solve_rate_color(solve_rate: float) -> str:
++    """Pick the display color for a solve rate percentage."""
++    if solve_rate >= 25:
++        return "green"
++    if solve_rate >= 2:
++        return "yellow"
++    return "red"
++
++
++def display_solve_rates(solve_rates: Dict[str, Dict[str, Any]]) -> None:
+     """Display task solve rates in a formatted table"""
+     # Get total participants from first task (same for all tasks)
+-    total_participants = next(iter(solve_rates.values()))['total_participants'] if solve_rates else 0
++    total_participants = (
++        next(iter(solve_rates.values()))["total_participants"] if solve_rates else 0
++    )
+ 
+     table = Table(
+         title=f"Task Solve Rates\n(Total Participants: {total_participants:,})",
+         show_header=True,
+-        header_style="bold magenta"
++        header_style="bold magenta",
+     )
+ 
+     table.add_column("Task", style="cyan", no_wrap=True)
+@@ -352,16 +362,9 @@ def display_solve_rates(solve_rates):
+     sorted_tasks = sorted(solve_rates.items(), key=lambda x: task_sort_key(x[0]))
+ 
+     for task_name, stats in sorted_tasks:
+-        solve_rate = stats['solve_rate_percent']
+-        solvers = stats['total_solvers']
+-
+-        # Color code based on solve rate
+-        if solve_rate >= 25:
+-            color = "green"
+-        elif solve_rate >= 2:
+-            color = "yellow"
+-        else:
+-            color = "red"
++        solve_rate = stats["solve_rate_percent"]
++        solvers = stats["total_solvers"]
++        color = solve_rate_color(solve_rate)
+ 
+         # Strip "Task " prefix for display
+         task_display = task_name.replace("Task ", "")
+@@ -369,12 +372,13 @@ def display_solve_rates(solve_rates):
+         table.add_row(
+             task_display,
+             f"[{color}]{solvers:,}[/{color}]",
+-            f"[{color}]{solve_rate:.2f}%[/{color}]"
++            f"[{color}]{solve_rate:.2f}%[/{color}]",
+         )
+ 
+     console.print(table)
+ 
+-def load_and_display(filename=DEFAULT_FILE, year=None):
++
++def load_and_display(filename: str = DEFAULT_FILE, year: Optional[int] = None) -> None:
+     """Load data from JSON file or archive and display it"""
+     # If a specific year is requested, try to load from archive
+     if year is not None and year != CURRENT_YEAR:
+@@ -384,149 +388,185 @@ def load_and_display(filename=DEFAULT_FILE, year=None):
+         if year_key in archive:
+             results = archive[year_key]
+         else:
+-            console.print(f"[red]Error: Year {year} not found in archive. Run with --year {year} to scrape it first.[/red]")
++            console.print(
++                f"[red]Error: Year {year} not found in archive. "
++                f"Run with --year {year} to scrape it first.[/red]"
++            )
+             sys.exit(1)
+     else:
+         # Load from specified file
+-        filepath = DATA_DIR / filename
++        filepath = data_path(filename)
+         try:
+-            with open(filepath, 'r') as f:
++            with open(filepath, "r") as f:
+                 results = json.load(f)
+         except FileNotFoundError:
+-            console.print(f"[red]Error: {filepath} not found. Run without --display to scrape data first.[/red]")
++            console.print(
++                f"[red]Error: {filepath} not found. Run without --display to scrape data first.[/red]"
++            )
+             sys.exit(1)
+         except json.JSONDecodeError:
+             console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
+             sys.exit(1)
+ 
+     # Extract data from results
+-    participants_analysis = results.get('participants_analysis', {})
+-    total_participants = participants_analysis.get('total_participants', 0)
+-    total_schools = len(participants_analysis.get('by_school', []))
+-    solve_rates = results.get('solve_rates', {})
++    participants_analysis = results.get("participants_analysis", {})
++    total_participants = participants_analysis.get("total_participants", 0)
++    total_schools = len(participants_analysis.get("by_school", []))
++    solve_rates = results.get("solve_rates", {})
+ 
+     # Display results with rich
+-    display_year = results.get('year', CURRENT_YEAR)
++    display_year = results.get("year", CURRENT_YEAR)
+     console.print()
+     display_summary(total_participants, total_schools, display_year)
+     console.print()
+     display_solve_rates(solve_rates)
+ 
+-def main():
+-    parser = argparse.ArgumentParser(description="NSA Codebreaker leaderboard scraper and stats viewer")
+-    parser.add_argument("--display", "-d", action="store_true", help="Display data from existing JSON file without scraping")
+-    parser.add_argument("--file", "-f", default=DEFAULT_FILE, help=f"Current year JSON file (default: {DEFAULT_FILE})")
+-    parser.add_argument("--year", "-y", type=int, choices=sorted(YEAR_TASKS), help="Challenge year; defaults to the current configured year")
+-    parser.add_argument("--all-years", "-a", action="store_true", help="Scrape all configured years")
+-    args = parser.parse_args()
++
++def requested_years(year: Optional[int], all_years: bool) -> List[Optional[int]]:
++    """Years selected on the command line; ``None`` stands for the live current year."""
++    if all_years:
++        return [*sorted(y for y in YEAR_TASKS if y != CURRENT_YEAR), None]
++    if year:
++        return [None if year == CURRENT_YEAR else year]
++    return [None]  # Current year only
++
++
++def display_years(years: Sequence[Optional[int]], filename: str) -> None:
++    """Display each requested year, separated by a rule when there are several."""
++    for index, year in enumerate(years):
++        load_and_display(filename, year)
++        if index < len(years) - 1:
++            console.print("\n" + "=" * 80 + "\n")
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        description="NSA Codebreaker leaderboard scraper and stats viewer"
++    )
++    parser.add_argument(
++        "--display",
++        "-d",
++        action="store_true",
++        help="Display data from existing JSON file without scraping",
++    )
++    parser.add_argument(
++        "--file",
++        "-f",
++        default=DEFAULT_FILE,
++        help=f"Current year JSON file (default: {DEFAULT_FILE})",
++    )
++    parser.add_argument(
++        "--year",
++        "-y",
++        type=int,
++        choices=sorted(YEAR_TASKS),
++        help="Challenge year; defaults to the current configured year",
++    )
++    parser.add_argument(
++        "--all-years", "-a", action="store_true", help="Scrape all configured years"
++    )
++    return parser
++
++
++def main(argv: Optional[Sequence[str]] = None) -> int:
++    args = build_parser().parse_args(argv)
++    years_to_scrape = requested_years(args.year, args.all_years)
+ 
+     if args.display:
+-        # Just display existing data
++        # Just display existing data (every requested year)
+         console.print("[bold cyan]Loading and displaying existing data...[/bold cyan]\n")
+-        load_and_display(args.file, args.year)
+-    else:
+-        # Scrape and display
+-        console.print("[bold cyan]Starting NSA Codebreaker leaderboard scraper...[/bold cyan]\n")
+-
+-        # Determine which years to scrape
+-        if args.all_years:
+-            years_to_scrape = [*sorted(y for y in YEAR_TASKS if y != CURRENT_YEAR), None]
+-        elif args.year:
+-            years_to_scrape = [None if args.year == CURRENT_YEAR else args.year]
+-        else:
+-            years_to_scrape = [None]  # Current year only
++        display_years(years_to_scrape, args.file)
++        return 0
+ 
+-        # Load archived data
+-        archive = load_archived_data()
++    # Scrape and display
++    console.print("[bold cyan]Starting NSA Codebreaker leaderboard scraper...[/bold cyan]\n")
+ 
+-        # Filter out years that already exist in archive (except current year)
+-        years_to_actually_scrape = []
+-        years_to_display = []
++    # Load archived data
++    archive = load_archived_data()
+ 
+-        for year in years_to_scrape:
+-            year_label = year if year is not None else CURRENT_YEAR
+-            year_key = str(year_label)
++    # Filter out years that already exist in archive (except current year)
++    years_to_actually_scrape: List[Optional[int]] = []
+ 
+-            # Always scrape current year, skip archived years
+-            if year is None or year_key not in archive:
+-                years_to_actually_scrape.append(year)
+-            else:
+-                console.print(f"[yellow]Year {year_label} already exists in archive, skipping scrape[/yellow]")
++    for year in years_to_scrape:
++        year_label = year if year is not None else CURRENT_YEAR
+ 
+-            years_to_display.append(year)
++        # Always scrape current year, skip archived years
++        if year is None or str(year_label) not in archive:
++            years_to_actually_scrape.append(year)
++        else:
++            console.print(
++                f"[yellow]Year {year_label} already exists in archive, skipping scrape[/yellow]"
++            )
++
++    # Scrape years that need scraping
++    if years_to_actually_scrape:
++        try:
++            session_cookies, csrf_token = get_tokens()
++        except (requests.RequestException, ValueError) as exc:
++            console.print(f"[red]Could not prepare leaderboard requests: {exc}[/red]")
++            return 1
++
++        # Calculate total tasks for progress bar
++        total_tasks = sum(
++            len(YEAR_TASK_CONFIGS[y if y is not None else CURRENT_YEAR])
++            for y in years_to_actually_scrape
++        )
++
++        with Progress(
++            SpinnerColumn(),
++            TextColumn("[progress.description]{task.description}"),
++            BarColumn(),
++            TaskProgressColumn(),
++            console=console,
++        ) as progress:
++            task = progress.add_task("[cyan]Scraping leaderboards...", total=total_tasks)
++
++            for year in years_to_actually_scrape:
++                year_label = year if year is not None else CURRENT_YEAR
++
++                # Scrape the data
++                try:
++                    scraped_data, session_cookies, csrf_token = scrape_leaderboard(
++                        year, session_cookies, csrf_token, progress, task
++                    )
++                except RuntimeError as exc:
++                    console.print(f"[red]{exc}[/red]")
++                    return 1
++
++                if not scraped_data:
++                    console.print(f"[red]Failed to scrape data for {year_label}[/red]")
++                    continue
++
++                # Analyze participants
++                participants_analysis = analyze_participants(scraped_data.get("Participants", []))
++                total_participants = participants_analysis["total_participants"]
++
++                # Analyze task solves from individual task boards
++                task_stats = analyze_task_solves_from_individual_boards(scraped_data, year_label)
++
++                # Compile final results
++                results = {
++                    "year": year_label,
++                    "participants_analysis": participants_analysis,
++                    "task_statistics": task_stats,
++                    "solve_rates": calculate_solve_rates(total_participants, task_stats),
++                    "raw_data": scraped_data,
++                }
++
++                # Save to archive or current year file
++                if year is None:  # Current year
++                    save_results(results, args.file)
++                else:  # Historical year - add to archive
++                    archive[str(year_label)] = results
++
++    # Save archive if we added anything to it
++    if any(y is not None for y in years_to_actually_scrape):
++        save_archived_data(archive)
++
++    # Display results for all requested years
++    display_years(years_to_scrape, args.file)
++    return 0
+ 
+-        # Scrape years that need scraping
+-        if years_to_actually_scrape:
+-            try:
+-                session_cookies, csrf_token = get_tokens()
+-            except (requests.RequestException, ValueError) as exc:
+-                console.print(f"[red]Could not prepare leaderboard requests: {exc}[/red]")
+-                return 1
+-
+-            # Calculate total tasks for progress bar
+-            total_tasks = sum(len(YEAR_TASK_CONFIGS[y if y is not None else CURRENT_YEAR])
+-                            for y in years_to_actually_scrape)
+-
+-            with Progress(
+-                SpinnerColumn(),
+-                TextColumn("[progress.description]{task.description}"),
+-                BarColumn(),
+-                TaskProgressColumn(),
+-                console=console
+-            ) as progress:
+-                task = progress.add_task("[cyan]Scraping leaderboards...", total=total_tasks)
+-
+-                for year in years_to_actually_scrape:
+-                    year_label = year if year is not None else CURRENT_YEAR
+-
+-                    # Scrape the data
+-                    try:
+-                        scraped_data, session_cookies, csrf_token = scrape_leaderboard(
+-                            year, session_cookies, csrf_token, progress, task
+-                        )
+-                    except RuntimeError as exc:
+-                        console.print(f"[red]{exc}[/red]")
+-                        return 1
+-
+-                    if not scraped_data:
+-                        console.print(f"[red]Failed to scrape data for {year_label}[/red]")
+-                        continue
+-
+-                    # Analyze participants
+-                    participants_analysis = analyze_participants(scraped_data.get("Participants", []))
+-                    total_participants = participants_analysis['total_participants']
+-                    total_schools = len(participants_analysis['by_school'])
+-
+-                    # Analyze task solves from individual task boards
+-                    task_stats = analyze_task_solves_from_individual_boards(scraped_data, year_label)
+-
+-                    # Calculate solve rates
+-                    solve_rates = calculate_solve_rates(total_participants, task_stats)
+-
+-                    # Compile final results
+-                    results = {
+-                        "year": year_label,
+-                        "participants_analysis": participants_analysis,
+-                        "task_statistics": task_stats,
+-                        "solve_rates": solve_rates,
+-                        "raw_data": scraped_data
+-                    }
+-
+-                    # Save to archive or current year file
+-                    if year is None:  # Current year
+-                        save_results(results, args.file)
+-                    else:  # Historical year - add to archive
+-                        archive[str(year_label)] = results
+-
+-        # Save archive if we added anything to it
+-        if any(y is not None for y in years_to_actually_scrape):
+-            save_archived_data(archive)
+-
+-        # Display results for all requested years
+-        for year in years_to_display:
+-            load_and_display(args.file, year)
+-            if len(years_to_display) > 1 and year != years_to_display[-1]:
+-                console.print("\n" + "="*80 + "\n")
+ 
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/original/scrape_submissions.py b/remixed/scrape_submissions.py
+index 952e165..a9dab6b 100644
+--- a/original/scrape_submissions.py
++++ b/remixed/scrape_submissions.py
+@@ -13,27 +13,38 @@
+ # You should have received a copy of the GNU General Public License
+ # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ 
+-import json
+-import os
++
++from __future__ import annotations
++
+ import argparse
+-import math
+-import re
+ import getpass
+ import hashlib
+-from pathlib import Path
+-from datetime import datetime, timezone
++import json
++import math
++import os
++import sys
+ from collections import defaultdict
++from datetime import datetime, timezone
++from typing import Any, Dict, List, Optional, Sequence
++from urllib.parse import urlparse
++
+ import requests
+-from rich.console import Console
+-from rich.table import Table
+ from rich.panel import Panel
+-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
++from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
++from rich.table import Table
+ 
+-console = Console()
++from common import (
++    BASE_URL,
++    DEFAULT_TIMEOUT,
++    USER_AGENT,
++    console,
++    data_path,
++    fetch_csrf_token,
++    write_json,
++)
+ 
+-# Create data directory
+-DATA_DIR = Path("data")
+-DATA_DIR.mkdir(exist_ok=True)
++SUBMISSIONS_URL = f"{BASE_URL}/my-submissions"
++LOGIN_URL = f"{BASE_URL}/login"
+ 
+ # SHA-256 of the exact response text returned for a successful submission.
+ # Keep each year's messages separate: the challenge changes them annually.
+@@ -62,12 +73,21 @@ SUCCESS_HASHES_BY_YEAR = {
+ CURRENT_YEAR = max(SUCCESS_HASHES_BY_YEAR)
+ LAST_TASK_BY_YEAR = {2025: 7, 2026: 8}
+ 
+-def parse_timestamp(value):
++
++def task_number(task_name: str) -> int:
++    """Return the numeric part of a task key such as ``'task7'``."""
++    return int(task_name.replace('task', ''))
++
++
++def parse_timestamp(value: str) -> datetime:
+     """Submission timestamps without an offset are UTC on the Codebreaker API."""
+     timestamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+     return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+ 
+-def completion_timestamp(task_name, submissions, year=CURRENT_YEAR):
++
++def completion_timestamp(
++    task_name: str, submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
++) -> Optional[datetime]:
+     """Return the first successful submission time, or None."""
+     if year == 2025 and task_name == 'task7':
+         # The 2025 final-task response hash was not recorded by the original scraper.
+@@ -87,41 +107,27 @@ def completion_timestamp(task_name, submissions, year=CURRENT_YEAR):
+     ]
+     return min(matches) if matches else None
+ 
+-def check_task_passed(task_name, submissions, year=CURRENT_YEAR):
++
++def check_task_passed(
++    task_name: str, submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
++) -> bool:
+     """Return whether any submission has this year's successful response."""
+     return completion_timestamp(task_name, submissions, year) is not None
+ 
+-def login():
++
++def login() -> requests.Session:
+     """Log in to NSA Codebreaker using environment variables or prompts"""
+     console.print("[dim]Logging in to NSA Codebreaker...[/dim]")
+ 
+     # Get credentials from environment variables or prompt
+-    email = os.environ.get('CBC_EMAIL')
+-    password = os.environ.get('CBC_PASSWORD')
++    email = os.environ.get('CBC_EMAIL') or input("Email: ")
++    password = os.environ.get('CBC_PASSWORD') or getpass.getpass("Password: ")
+ 
+-    if not email:
+-        email = input("Email: ")
+-
+-    if not password:
+-        password = getpass.getpass("Password: ")
+-
+-    # Create session
+     session = requests.Session()
++    headers = {'User-Agent': USER_AGENT}
+ 
+-    headers = {
+-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
+-    }
+-
+-    # Get home page or leaderboard to extract CSRF token (same as leaderboard scraper)
+-    response = session.get('https://nsa-codebreaker.org/leaderboard', headers=headers)
+-    response.raise_for_status()
+-
+-    # Extract CSRF token from JavaScript (same pattern as leaderboard scraper)
+-    csrf_match = re.search(r'xhr\.setRequestHeader\(["\']X-CSRFToken["\']\s*,\s*["\']([^"\']+)["\']\)', response.text)
+-    if not csrf_match:
+-        raise ValueError("Could not find CSRF token")
+-
+-    csrf_token = csrf_match.group(1)
++    # The CSRF token comes from the leaderboard page (same as the leaderboard scraper)
++    csrf_token = fetch_csrf_token(session, timeout=DEFAULT_TIMEOUT)
+ 
+     # POST login credentials
+     login_data = {
+@@ -132,24 +138,34 @@ def login():
+         'submit': 'Login'
+     }
+ 
+-    response = session.post('https://nsa-codebreaker.org/login', data=login_data, headers=headers, allow_redirects=True)
++    response = session.post(
++        LOGIN_URL, data=login_data, headers=headers, allow_redirects=True, timeout=DEFAULT_TIMEOUT
++    )
+     response.raise_for_status()
+ 
+-    # Check if login was successful
+-    if 'email' in response.text and 'password' in response.text and 'type="submit"' in response.text:
++    # A rejected login re-renders the login page; a successful one redirects away from it.
++    if urlparse(response.url).path.rstrip('/') == urlparse(LOGIN_URL).path:
+         raise ValueError("Login failed - check credentials")
+ 
+     console.print("[green]Logged in successfully[/green]")
+     return session
+ 
+-def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-submissions"):
++
++def get_json_page(session: requests.Session, url: str) -> Dict[str, Any]:
++    """GET one submissions page and decode it as JSON."""
++    response = session.get(url, timeout=DEFAULT_TIMEOUT)
++    response.raise_for_status()
++    return response.json()
++
++
++def scrape_all_submissions(
++    session: requests.Session, base_url: str = SUBMISSIONS_URL
++) -> List[Dict[str, Any]]:
+     """Scrape all submission pages with progress bar"""
+-    all_submissions = []
++    all_submissions: List[Dict[str, Any]] = []
+ 
+     # Start with the base page
+-    response = session.get(base_url)
+-    response.raise_for_status()
+-    data = response.json()
++    data = get_json_page(session, base_url)
+ 
+     if not data:
+         console.print("[red]Failed to get initial submissions data[/red]")
+@@ -177,10 +193,7 @@ def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-sub
+         # Continue with numbered pages while there's a next page
+         page = 2
+         while data.get('next') and page <= total_pages:
+-            page_url = f"{base_url}/{page}"
+-            response = session.get(page_url)
+-            response.raise_for_status()
+-            data = response.json()
++            data = get_json_page(session, f"{base_url}/{page}")
+ 
+             if not data:
+                 console.print(f"[red]Failed to get page {page}, stopping[/red]")
+@@ -192,11 +205,14 @@ def scrape_all_submissions(session, base_url="https://nsa-codebreaker.org/my-sub
+ 
+     return all_submissions
+ 
+-def analyze_submissions(submissions, year=CURRENT_YEAR):
++
++def analyze_submissions(
++    submissions: Sequence[Dict[str, Any]], year: int = CURRENT_YEAR
++) -> Dict[str, Dict[str, Any]]:
+     """Analyze submissions to get stats per task"""
+     if not submissions:
+         return {}
+-    task_data = defaultdict(lambda: {
++    task_data: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
+         'submissions': [],
+         'count': 0,
+         'first_at': None,
+@@ -207,14 +223,11 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
+     # Group submissions by task
+     for sub in submissions:
+         task = sub['task']
+-        at = sub['at']
++        timestamp = parse_timestamp(sub['at'])
+ 
+         task_data[task]['submissions'].append(sub)
+         task_data[task]['count'] += 1
+ 
+-        # Parse timestamp
+-        timestamp = parse_timestamp(at)
+-
+         if task_data[task]['first_at'] is None or timestamp < task_data[task]['first_at']:
+             task_data[task]['first_at'] = timestamp
+ 
+@@ -223,20 +236,22 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
+ 
+     # Calculate time spent
+     # Sort tasks by number to process in order
+-    sorted_task_names = sorted(task_data.keys(), key=lambda x: int(x.replace('task', '')))
++    sorted_task_names = sorted(task_data.keys(), key=task_number)
+     now = datetime.now(timezone.utc)
+     latest_task = sorted_task_names[-1] if sorted_task_names else None
+ 
+     # Check which tasks were passed using response message hashes
+     task_passed = {}
+     for task in sorted_task_names:
+-        task_data[task]['completed_at'] = completion_timestamp(task, task_data[task]['submissions'], year)
++        task_data[task]['completed_at'] = completion_timestamp(
++            task, task_data[task]['submissions'], year
++        )
+         task_passed[task] = task_data[task]['completed_at'] is not None
+         task_data[task]['passed'] = task_passed[task]
+ 
+     # If the latest task with submissions was passed, add the next task (even if no submissions yet)
+     if latest_task and task_passed.get(latest_task, False):
+-        latest_task_num = int(latest_task.replace('task', ''))
++        latest_task_num = task_number(latest_task)
+         if latest_task_num < LAST_TASK_BY_YEAR[year]:
+             next_task = f'task{latest_task_num + 1}'
+             if next_task not in task_data:
+@@ -251,7 +266,7 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
+                     'passed': False
+                 }
+                 sorted_task_names.append(next_task)
+-                sorted_task_names.sort(key=lambda x: int(x.replace('task', '')))
++                sorted_task_names.sort(key=task_number)
+                 task_passed[next_task] = False
+                 latest_task = next_task
+ 
+@@ -267,10 +282,11 @@ def analyze_submissions(submissions, year=CURRENT_YEAR):
+ 
+     return dict(task_data)
+ 
+-def display_results(task_data):
++
++def display_results(task_data: Dict[str, Dict[str, Any]]) -> None:
+     """Display results using rich"""
+     # Sort tasks by task number
+-    sorted_tasks = sorted(task_data.keys(), key=lambda x: int(x.replace('task', '')))
++    sorted_tasks = sorted(task_data.keys(), key=task_number)
+ 
+     # Create table
+     table = Table(title="NSA Codebreaker Submission Statistics", show_header=True, header_style="bold magenta")
+@@ -280,7 +296,7 @@ def display_results(task_data):
+     table.add_column("Time Spent", justify="right", style="green")
+ 
+     total_attempts = 0
+-    total_hours = 0
++    total_hours = 0.0
+ 
+     for task in sorted_tasks:
+         data = task_data[task]
+@@ -288,10 +304,9 @@ def display_results(task_data):
+         total_hours += data['time_spent_hours']
+ 
+         time_spent = f"{data['time_spent_hours']:.2f}h" if data['time_spent_hours'] > 0 else "0h"
+-        task_number = task.replace('task', '')
+ 
+         table.add_row(
+-            task_number,
++            str(task_number(task)),
+             str(data['count']),
+             "Yes" if data['passed'] else "No",
+             time_spent
+@@ -320,7 +335,13 @@ def display_results(task_data):
+         border_style="green"
+     ))
+ 
+-def save_results(submissions, task_data, filename=None, year=CURRENT_YEAR):
++
++def save_results(
++    submissions: Sequence[Dict[str, Any]],
++    task_data: Dict[str, Dict[str, Any]],
++    filename: Optional[str] = None,
++    year: int = CURRENT_YEAR,
++) -> None:
+     """Save task statistics and a response-free submission timeline."""
+     filename = filename or f"submission_stats_{year}.json"
+     # Convert datetime objects to strings for JSON serialization
+@@ -345,79 +366,87 @@ def save_results(submissions, task_data, filename=None, year=CURRENT_YEAR):
+         ]
+     }
+ 
+-    filepath = DATA_DIR / filename
+-    with open(filepath, 'w') as f:
+-        json.dump(results, f, indent=2)
+-    print(f"Results saved to {filepath}")
++    filepath = write_json(filename, results)
++    console.print(f"[green]Results saved to {filepath}[/green]")
++
+ 
+-def main():
++def display_cached(year: int) -> int:
++    """Load a saved snapshot for ``year`` and display it. Returns a process exit code."""
++    filepath = data_path(f'submission_stats_{year}.json')
++    if year == 2025 and not filepath.exists():
++        filepath = data_path('submission_stats.json')
++    console.print(f"[cyan]Loading results from {filepath}...[/cyan]")
++    try:
++        with open(filepath, 'r') as f:
++            results = json.load(f)
++    except FileNotFoundError:
++        console.print(f"[red]Error: {filepath} not found. Run without --display to scrape first.[/red]")
++        return 1
++    except json.JSONDecodeError:
++        console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
++        return 1
++
++    task_data = results.get('task_statistics', {})
++    if not task_data or not all('passed' in data for data in task_data.values()):
++        # Older caches need the original responses to calculate pass/fail.
++        submissions = results.get('all_submissions', [])
++        if not submissions:
++            console.print("[red]No submission statistics found in JSON file![/red]")
++            return 1
++        console.print("[yellow]Legacy cache contains raw submissions; rerun the scraper to replace it.[/yellow]")
++        task_data = analyze_submissions(submissions, year)
++
++    console.print(f"[green]Loaded {results.get('total_submissions', 0)} submissions from file[/green]")
++    display_results(task_data)
++    return 0
++
++
++def build_parser() -> argparse.ArgumentParser:
+     parser = argparse.ArgumentParser(description='Scrape NSA Codebreaker submissions')
+     parser.add_argument('--display', action='store_true', help='Display results from existing JSON without scraping')
+     parser.add_argument('--year', type=int, choices=sorted(SUCCESS_HASHES_BY_YEAR), default=CURRENT_YEAR,
+                         help='Challenge year for cached data (live submissions are for the current year)')
+-    args = parser.parse_args()
++    return parser
++
++
++def main(argv: Optional[Sequence[str]] = None) -> int:
++    parser = build_parser()
++    args = parser.parse_args(argv)
+ 
+     if not args.display and args.year != CURRENT_YEAR:
+         parser.error('Live submissions are available only for the current challenge year')
+ 
+     # If display flag is set, just load and display existing results
+     if args.display:
+-        filepath = DATA_DIR / f'submission_stats_{args.year}.json'
+-        if args.year == 2025 and not filepath.exists():
+-            filepath = DATA_DIR / 'submission_stats.json'
+-        console.print(f"[cyan]Loading results from {filepath}...[/cyan]")
+-        try:
+-            with open(filepath, 'r') as f:
+-                results = json.load(f)
+-
+-            task_data = results.get('task_statistics', {})
+-            if not task_data or not all('passed' in data for data in task_data.values()):
+-                # Older caches need the original responses to calculate pass/fail.
+-                submissions = results.get('all_submissions', [])
+-                if not submissions:
+-                    console.print("[red]No submission statistics found in JSON file![/red]")
+-                    return
+-                console.print("[yellow]Legacy cache contains raw submissions; rerun the scraper to replace it.[/yellow]")
+-                task_data = analyze_submissions(submissions, args.year)
+-
+-            console.print(f"[green]Loaded {results.get('total_submissions', 0)} submissions from file[/green]")
+-
+-            # Display results
+-            display_results(task_data)
+-
+-        except FileNotFoundError:
+-            console.print(f"[red]Error: {filepath} not found. Run without --display to scrape first.[/red]")
+-        except json.JSONDecodeError:
+-            console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
+-        return
++        return display_cached(args.year)
+ 
+     console.print("[bold cyan]Starting NSA Codebreaker submissions scraper...[/bold cyan]\n")
+ 
+-    # Log in and get session
+     try:
+         session = login()
+-    except ValueError as e:
++    except (ValueError, requests.RequestException) as e:
+         console.print(f"[red]Login failed: {e}[/red]")
+-        return
++        return 1
+ 
+-    # Scrape all submissions
+     console.print()
+-    submissions = scrape_all_submissions(session)
++    try:
++        submissions = scrape_all_submissions(session)
++    except (ValueError, requests.RequestException) as e:
++        console.print(f"[red]Could not fetch submissions: {e}[/red]")
++        return 1
+ 
+     if not submissions:
+         console.print("[red]No submissions found![/red]")
+-        return
++        return 1
+ 
+     console.print(f"\n[green]Found {len(submissions)} total submissions[/green]\n")
+ 
+-    # Analyze submissions
++    # Analyze, display and save
+     task_data = analyze_submissions(submissions, args.year)
+-
+-    # Display results
+     display_results(task_data)
+-
+-    # Save results
+     save_results(submissions, task_data, year=args.year)
++    return 0
++
+ 
+ if __name__ == "__main__":
+-    main()
++    sys.exit(main())
+diff --git a/remixed/tests/js/cbc-stats.test.js b/remixed/tests/js/cbc-stats.test.js
+new file mode 100644
+index 0000000..e4bcf6f
+--- /dev/null
++++ b/remixed/tests/js/cbc-stats.test.js
+@@ -0,0 +1,106 @@
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const crypto = require('node:crypto');
++const core = require('../../browser/cbc-stats.user.js');
++
++const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
++
++test('sha256Hex matches node crypto', async () => {
++  assert.equal(await core.sha256Hex('Correct!'), sha('Correct!'));
++});
++
++test('parseTimestamp assumes UTC when no offset', () => {
++  assert.equal(core.parseTimestamp('2026-01-01T00:00:00').toISOString(), '2026-01-01T00:00:00.000Z');
++  assert.equal(core.parseTimestamp('2026-01-01T00:00:00Z').toISOString(), '2026-01-01T00:00:00.000Z');
++  assert.equal(core.parseTimestamp('2026-01-01T01:00:00+01:00').toISOString(), '2026-01-01T00:00:00.000Z');
++  assert.throws(() => core.parseTimestamp('nope'));
++});
++
++const rec = (task, at, response, answer) => core.toRecord({ task, at, response, answer });
++
++test('completionTimestamp picks the earliest hash match', async () => {
++  core.SUCCESS_HASHES_BY_YEAR[2026].task0 = sha('ok');
++  const recs = [
++    await rec('task0', '2026-01-03T00:00:00Z', 'ok'),
++    await rec('task0', '2026-01-02T00:00:00Z', 'ok'),
++    await rec('task0', '2026-01-01T00:00:00Z', 'nope'),
++  ];
++  const t = core.completionTimestamp('task0', recs, 2026);
++  assert.equal(t.toISOString(), '2026-01-02T00:00:00.000Z');
++  assert.equal(core.completionTimestamp('task0', [recs[2]], 2026), null);
++});
++
++test('analyzeSubmissions adds the next task and times the work', async () => {
++  core.SUCCESS_HASHES_BY_YEAR[2026].task0 = sha('ok');
++  const recs = [
++    await rec('task0', '2026-01-01T00:00:00Z', 'bad'),
++    await rec('task0', '2026-01-01T02:00:00Z', 'ok'),
++  ];
++  const now = new Date('2026-01-01T05:00:00Z');
++  const data = core.analyzeSubmissions(recs, 2026, now);
++  assert.deepEqual(Object.keys(data).sort(), ['task0', 'task1']);
++  assert.equal(data.task0.time_spent_hours, 2);
++  assert.equal(data.task1.time_spent_hours, 3);
++  assert.equal(data.task0.passed, true);
++  assert.equal(data.task1.passed, false);
++});
++
++test('privacy: answers and response text never survive toRecord', async () => {
++  const r = await rec('task0', '2026-01-01T00:00:00Z', 'SECRET-RESPONSE-TEXT', 'SECRET-ANSWER');
++  assert.deepEqual(Object.keys(r).sort(), ['at', 'digest', 'failedMsg', 'task']);
++  assert.ok(!JSON.stringify(r).includes('SECRET'));
++});
++
++test('privacy: analysis and export contain only aggregate stats', async () => {
++  const recs = [await rec('task0', '2026-01-01T00:00:00Z', 'SECRET-RESPONSE-TEXT', 'SECRET-ANSWER')];
++  const data = core.analyzeSubmissions(recs, 2026, new Date('2026-01-01T01:00:00Z'));
++  const exported = core.buildExport(recs, data, 2026);
++  for (const out of [JSON.stringify(data), JSON.stringify(exported)]) assert.ok(!out.includes('SECRET'));
++  assert.ok(!('submissions' in data.task0));
++  assert.ok(!('submission_timeline' in exported));
++  assert.deepEqual(Object.keys(exported.task_statistics.task0).sort(),
++    ['completed_at', 'count', 'first_at', 'last_at', 'passed', 'time_spent_hours']);
++});
++
++test('task ordering handles variants', () => {
++  const names = ['Task 5', 'Task b1', 'Task 6b', 'Task 0', 'Task a2', 'Task 6a', 'Task a1'];
++  assert.deepEqual([...names].sort(core.compareTasks),
++    ['Task 0', 'Task a1', 'Task a2', 'Task b1', 'Task 5', 'Task 6a', 'Task 6b']);
++});
++
++test('board coordinates', () => {
++  assert.deepEqual(core.boardsForYear(2020).slice(0, 3), [[1, 0, 'Participants'], [2, 0, 'Task 1'], [2, 1, 'Task 2']]);
++  assert.deepEqual(core.boardsForYear(2026).slice(0, 3), [[1, 0, 'Participants'], [3, 0, 'Task 0'], [4, 0, 'Task 1']]);
++});
++
++test('leaderboard analysis', () => {
++  const p = core.analyzeParticipants([['A', '1,200'], ['B', 3], ['C', 'n/a'], ['D']]);
++  assert.equal(p.total_participants, 1203);
++  const boards = { Participants: [], 'Task 0': [['A', '5', '2', 'x']] };
++  assert.equal(core.analyzeTaskSolves(boards, 2026)['Task 0'].total_solvers, 5);
++  assert.equal(core.analyzeTaskSolves(boards, 2020)['Task 0'].total_solvers, 2);
++  const rates = core.calculateSolveRates(200, { 'Task 0': { total_solvers: 50 } });
++  assert.equal(rates['Task 0'].solve_rate_percent, 25);
++  assert.deepEqual([25, 2, 1.99].map(core.solveRateColor), ['good', 'warn', 'bad']);
++});
++
++test('fetchAllSubmissions reports a logged-out session', async () => {
++  globalThis.fetch = async () => ({ ok: true, text: async () => '<html>login</html>' });
++  await assert.rejects(core.fetchAllSubmissions(), core.NotLoggedInError);
++});
++
++test('fetchAllSubmissions paginates with same-origin credentials', async () => {
++  const calls = [];
++  globalThis.fetch = async (url, opts) => {
++    calls.push([url, opts.credentials]);
++    const n = url === '/my-submissions/' ? 1 : parseInt(url.split('/').pop(), 10);
++    return { ok: true, text: async () => JSON.stringify({
++      submissions: [{ task: 'task0', at: `2026-01-0${n}T00:00:00Z`, response: 'SECRET', answer: 'SECRET' }],
++      total_count: 2, per_page: 1, next: n < 2 }) };
++  };
++  const subs = await core.fetchAllSubmissions();
++  assert.equal(subs.length, 2);
++  assert.ok(!JSON.stringify(subs).includes('SECRET'));
++  assert.ok(calls.every(([url]) => url.startsWith('/'))); // same-origin only
++  assert.deepEqual(calls, [['/my-submissions/', 'same-origin'], ['/my-submissions/2', 'same-origin']]);
++});
+diff --git a/remixed/tests/test_common.py b/remixed/tests/test_common.py
+new file mode 100644
+index 0000000..781bab1
+--- /dev/null
++++ b/remixed/tests/test_common.py
+@@ -0,0 +1,28 @@
++import pytest
++import requests
++
++import common
++
++
++def make_response(text):
++    response = requests.Response()
++    response._content = text.encode()
++    response.url = "https://example.test/page"
++    return response
++
++
++def test_extract_csrf_token_found():
++    page = "xhr.setRequestHeader('X-CSRFToken', \"abc123\")"
++    assert common.extract_csrf_token(make_response(page)) == "abc123"
++
++
++def test_extract_csrf_token_missing():
++    with pytest.raises(ValueError, match="No CSRF token"):
++        common.extract_csrf_token(make_response("<html></html>"))
++
++
++def test_write_json_creates_data_dir_lazily(tmp_path, monkeypatch):
++    monkeypatch.setattr(common, "DATA_DIR", tmp_path / "data")
++    assert not (tmp_path / "data").exists()
++    path = common.write_json("x.json", {"a": 1})
++    assert path.read_text().strip().startswith("{")
+diff --git a/remixed/tests/test_leaderboards.py b/remixed/tests/test_leaderboards.py
+new file mode 100644
+index 0000000..799dd0a
+--- /dev/null
++++ b/remixed/tests/test_leaderboards.py
+@@ -0,0 +1,53 @@
++import scrape_leaderboards as sl
++
++
++def test_import_does_not_create_data_dir(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    import importlib
++
++    importlib.reload(sl)
++    assert not (tmp_path / "data").exists()
++
++
++def test_task_sort_key_orders_variants():
++    names = ["Task 5", "Task b1", "Task 6b", "Task 0", "Task a2", "Task 6a", "Task a1"]
++    assert sorted(names, key=sl.task_sort_key) == [
++        "Task 0", "Task a1", "Task a2", "Task b1", "Task 5", "Task 6a", "Task 6b",
++    ]
++
++
++def test_board_formats():
++    assert sl.pre_2022_board_format(["Task 0", "Task 1"]) == [
++        (1, 0, "Participants"), (2, 0, "Task 0"), (2, 1, "Task 1"),
++    ]
++    assert sl.post_2022_board_format(["Task 0", "Task 1"]) == [
++        (1, 0, "Participants"), (3, 0, "Task 0"), (4, 0, "Task 1"),
++    ]
++
++
++def test_analyze_participants_handles_commas_and_bad_rows():
++    result = sl.analyze_participants([["A", "1,200"], ["B", 3], ["C", "n/a"], ["D"]])
++    assert result["total_participants"] == 1203
++    assert [s["school"] for s in result["by_school"]] == ["A", "B"]
++
++
++def test_solvers_column_depends_on_year():
++    boards = {"Participants": [], "Task 0": [["A", "5", "2", "x"]]}
++    assert sl.analyze_task_solves_from_individual_boards(boards, 2026)["Task 0"]["total_solvers"] == 5
++    assert sl.analyze_task_solves_from_individual_boards(boards, 2020)["Task 0"]["total_solvers"] == 2
++
++
++def test_solve_rates_and_colors():
++    rates = sl.calculate_solve_rates(200, {"Task 0": {"total_solvers": 50, "schools": []}})
++    assert rates["Task 0"]["solve_rate_percent"] == 25.0
++    assert sl.solve_rate_color(25) == "green"
++    assert sl.solve_rate_color(2) == "yellow"
++    assert sl.solve_rate_color(1.99) == "red"
++
++
++def test_requested_years():
++    assert sl.requested_years(None, False) == [None]
++    assert sl.requested_years(sl.CURRENT_YEAR, False) == [None]
++    assert sl.requested_years(2023, False) == [2023]
++    all_years = sl.requested_years(None, True)
++    assert all_years[-1] is None and all_years[0] == 2018 and sl.CURRENT_YEAR not in all_years
+diff --git a/remixed/tests/test_submissions.py b/remixed/tests/test_submissions.py
+new file mode 100644
+index 0000000..5193c75
+--- /dev/null
++++ b/remixed/tests/test_submissions.py
+@@ -0,0 +1,60 @@
++import hashlib
++import json
++
++import pytest
++
++import common
++import scrape_submissions as ss
++
++
++def test_task_number():
++    assert ss.task_number("task7") == 7
++
++
++def test_parse_timestamp_assumes_utc():
++    assert ss.parse_timestamp("2026-01-01T00:00:00").utcoffset().total_seconds() == 0
++    assert ss.parse_timestamp("2026-01-01T00:00:00Z").utcoffset().total_seconds() == 0
++
++
++def test_completion_timestamp_uses_hash(monkeypatch):
++    response = "Correct!"
++    monkeypatch.setitem(
++        ss.SUCCESS_HASHES_BY_YEAR[2026], "task0", hashlib.sha256(response.encode()).hexdigest()
++    )
++    subs = [
++        {"at": "2026-01-02T00:00:00Z", "response": response},
++        {"at": "2026-01-01T00:00:00Z", "response": "nope"},
++        {"at": "2026-01-03T00:00:00Z", "response": response},
++    ]
++    assert ss.completion_timestamp("task0", subs, 2026) == ss.parse_timestamp("2026-01-02T00:00:00Z")
++    assert not ss.check_task_passed("task0", subs[1:2], 2026)
++
++
++def test_analyze_adds_next_task_after_pass(monkeypatch):
++    monkeypatch.setitem(
++        ss.SUCCESS_HASHES_BY_YEAR[2026], "task0", hashlib.sha256(b"ok").hexdigest()
++    )
++    subs = [{"task": "task0", "at": "2026-01-01T00:00:00Z", "response": "ok"}]
++    data = ss.analyze_submissions(subs, 2026)
++    assert set(data) == {"task0", "task1"}
++    assert data["task0"]["passed"] and not data["task1"]["passed"]
++
++
++def test_save_results_omits_responses(tmp_path, monkeypatch):
++    monkeypatch.setattr(common, "DATA_DIR", tmp_path / "data")
++    subs = [{"task": "task0", "at": "2026-01-01T00:00:00Z", "response": "secret", "answer": "x"}]
++    data = ss.analyze_submissions(subs, 2026)
++    ss.save_results(subs, data, year=2026)
++    saved = (tmp_path / "data" / "submission_stats_2026.json").read_text()
++    assert "secret" not in saved
++    assert json.loads(saved)["total_submissions"] == 1
++
++
++def test_display_missing_file_returns_nonzero(tmp_path, monkeypatch):
++    monkeypatch.setattr(common, "DATA_DIR", tmp_path / "data")
++    assert ss.main(["--display"]) == 1
++
++
++def test_main_rejects_live_scrape_of_old_year():
++    with pytest.raises(SystemExit):
++        ss.main(["--year", "2025"])

@@ -13,23 +13,32 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import requests
+from __future__ import annotations
+
+import argparse
 import json
 import re
-import argparse
 import sys
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from rich.console import Console
-from rich.table import Table
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import requests
 from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+from rich.table import Table
 
-console = Console()
+from common import (
+    BASE_URL,
+    DEFAULT_TIMEOUT,
+    LEADERBOARD_URL,
+    USER_AGENT,
+    console,
+    data_path,
+    fetch_csrf_token,
+    write_json,
+)
 
-# Create data directory
-DATA_DIR = Path("data")
-DATA_DIR.mkdir(exist_ok=True)
+BoardSpec = Tuple[int, int, str]
 
 # Task names for each year
 YEAR_TASKS = {
@@ -57,70 +66,74 @@ DEFAULT_FILE = f"leaderboard_stats_{CURRENT_YEAR}.json"
 # Post-2022 format: Board 3+
 #   - Participants: board 1/0
 #   - Tasks: board 3/0, 4/0, 5/0, ... (X/0 where X increments per task)
-PRE_2022_BOARD_FORMAT = lambda tasks: [(1, 0, "Participants")] + [(2, i, name) for i, name in enumerate(tasks)]
-POST_2022_BOARD_FORMAT = lambda tasks: [(1, 0, "Participants")] + [(3 + i, 0, name) for i, name in enumerate(tasks)]
+def pre_2022_board_format(tasks: Sequence[str]) -> List[BoardSpec]:
+    """Board coordinates for 2018-2021: tasks live at 2/0, 2/1, 2/2, ..."""
+    return [(1, 0, "Participants")] + [(2, i, name) for i, name in enumerate(tasks)]
+
+
+def post_2022_board_format(tasks: Sequence[str]) -> List[BoardSpec]:
+    """Board coordinates for 2022 onward: tasks live at 3/0, 4/0, 5/0, ..."""
+    return [(1, 0, "Participants")] + [(3 + i, 0, name) for i, name in enumerate(tasks)]
+
 
 # Generate configs
-YEAR_TASK_CONFIGS = {}
-for year, tasks in YEAR_TASKS.items():
-    if year <= 2021:
-        YEAR_TASK_CONFIGS[year] = PRE_2022_BOARD_FORMAT(tasks)
-    else:
-        YEAR_TASK_CONFIGS[year] = POST_2022_BOARD_FORMAT(tasks)
+YEAR_TASK_CONFIGS: Dict[int, List[BoardSpec]] = {
+    year: pre_2022_board_format(tasks) if year <= 2021 else post_2022_board_format(tasks)
+    for year, tasks in YEAR_TASKS.items()
+}
 
-def get_tokens():
+def get_tokens() -> Tuple[Dict[str, str], str]:
     """Get the CSRF token and any cookies from the leaderboard page."""
-    url = "https://nsa-codebreaker.org/leaderboard"
-
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
-    }
-
     console.print("[dim]Fetching session and CSRF token...[/dim]")
 
     session = requests.Session()
-    response = session.get(url, headers=headers, timeout=20)
-    response.raise_for_status()
-
-    csrf_match = re.search(
-        r'xhr\.setRequestHeader\(["\']X-CSRFToken["\']\s*,\s*["\']([^"\']+)["\']\)',
-        response.text,
-    )
-    if not csrf_match:
-        raise ValueError(
-            f"No CSRF token found at {response.url} "
-            f"(content type: {response.headers.get('Content-Type', 'unknown')})."
-        )
+    csrf_token = fetch_csrf_token(session)
 
     console.print("[green]CSRF token acquired[/green]")
-    return session.cookies.get_dict(), csrf_match.group(1)
+    return session.cookies.get_dict(), csrf_token
 
-def fetch_table_data(board_x, board_y, session_cookies, csrf_token, year=None):
+
+def fetch_table_data(
+    board_x: int,
+    board_y: int,
+    session_cookies: Dict[str, str],
+    csrf_token: str,
+    year: Optional[int] = None,
+) -> Any:
     """Fetch data from the API endpoint"""
     if year is not None and year != CURRENT_YEAR:
-        url = f"https://nsa-codebreaker.org/data/histboard/{year}/{board_x}/{board_y}"
+        url = f"{BASE_URL}/data/histboard/{year}/{board_x}/{board_y}"
     else:
-        url = f"https://nsa-codebreaker.org/data/board/{board_x}/{board_y}"
+        url = f"{BASE_URL}/data/board/{board_x}/{board_y}"
 
     headers = {
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
-        'X-CSRFToken': csrf_token,
-        'X-Requested-With': 'XMLHttpRequest',
-        'Accept': 'application/json, text/javascript, */*; q=0.01',
-        'Referer': 'https://nsa-codebreaker.org/leaderboard'
+        "User-Agent": USER_AGENT,
+        "X-CSRFToken": csrf_token,
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": LEADERBOARD_URL,
     }
 
     payload = {
-        'draw': 1,
-        'start': 0,
-        'length': -1  # -1 means get all records
+        "draw": 1,
+        "start": 0,
+        "length": -1,  # -1 means get all records
     }
 
-    response = requests.post(url, headers=headers, cookies=session_cookies, data=payload, timeout=30)
+    response = requests.post(
+        url, headers=headers, cookies=session_cookies, data=payload, timeout=DEFAULT_TIMEOUT
+    )
     response.raise_for_status()
     return response.json()
 
-def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progress=None, task_id=None):
+
+def scrape_leaderboard(
+    year: Optional[int] = None,
+    session_cookies: Optional[Dict[str, str]] = None,
+    csrf_token: Optional[str] = None,
+    progress: Optional[Progress] = None,
+    task_id: Optional[Any] = None,
+) -> Tuple[Dict[str, list], Dict[str, str], str]:
     """Scrape the NSA Codebreaker leaderboard for a specific year"""
     # Get tokens if not provided
     if session_cookies is None or csrf_token is None:
@@ -129,7 +142,7 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
     year_label = year if year is not None else CURRENT_YEAR
 
     # Dictionary to store all scraped data
-    scraped_data = {}
+    scraped_data: Dict[str, list] = {}
     failed_tables = []
 
     # Get task configuration for this year
@@ -139,7 +152,9 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
     with ThreadPoolExecutor(max_workers=10) as executor:
         # Submit all fetch tasks
         future_to_table = {
-            executor.submit(fetch_table_data, board_x, board_y, session_cookies, csrf_token, year): table_name
+            executor.submit(
+                fetch_table_data, board_x, board_y, session_cookies, csrf_token, year
+            ): table_name
             for board_x, board_y, table_name in tables_to_scrape
         }
 
@@ -148,8 +163,8 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
             table_name = future_to_table[future]
             try:
                 api_response = future.result()
-                if isinstance(api_response, dict) and isinstance(api_response.get('data'), list):
-                    scraped_data[table_name] = api_response['data']
+                if isinstance(api_response, dict) and isinstance(api_response.get("data"), list):
+                    scraped_data[table_name] = api_response["data"]
                 else:
                     failed_tables.append(table_name)
             except Exception as e:
@@ -157,14 +172,26 @@ def scrape_leaderboard(year=None, session_cookies=None, csrf_token=None, progres
                 failed_tables.append(table_name)
 
             if progress and task_id is not None:
-                progress.update(task_id, advance=1, description=f"[cyan]Year {year_label}: {table_name}")
+                progress.update(
+                    task_id, advance=1, description=f"[cyan]Year {year_label}: {table_name}"
+                )
 
     if failed_tables:
-        raise RuntimeError(f"Failed to fetch {len(failed_tables)} leaderboard table(s) for {year_label}")
+        raise RuntimeError(
+            f"Failed to fetch {len(failed_tables)} leaderboard table(s) for {year_label}"
+        )
 
     return scraped_data, session_cookies, csrf_token
 
-def analyze_participants(participants_data):
+
+def parse_count(value: Any) -> int:
+    """Parse an integer that may arrive as a string with thousands separators."""
+    if isinstance(value, str):
+        return int(value.replace(",", ""))
+    return int(value)
+
+
+def analyze_participants(participants_data: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     """Analyze participants data to get total counts"""
     if not participants_data:
         return {"total_participants": 0, "by_school": []}
@@ -174,26 +201,19 @@ def analyze_participants(participants_data):
 
     for row in participants_data:
         if len(row) >= 2:
-            school_name = row[0]
             try:
-                if isinstance(row[1], str):
-                    participant_count = int(row[1].replace(',', ''))
-                else:
-                    participant_count = int(row[1])
-                total_participants += participant_count
-                school_data.append({
-                    'school': school_name,
-                    'participants': participant_count
-                })
+                participant_count = parse_count(row[1])
             except (ValueError, TypeError):
                 continue
+            total_participants += participant_count
+            school_data.append({"school": row[0], "participants": participant_count})
 
-    return {
-        "total_participants": total_participants,
-        "by_school": school_data
-    }
+    return {"total_participants": total_participants, "by_school": school_data}
 
-def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
+
+def analyze_task_solves_from_individual_boards(
+    scraped_data: Dict[str, Sequence[Sequence[Any]]], year: int = CURRENT_YEAR
+) -> Dict[str, Dict[str, Any]]:
     """Analyze task solve data from individual task boards
 
     Column structure by year:
@@ -202,15 +222,9 @@ def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
     """
     task_stats = {}
 
-    # Determine which column has "Solvers" based on year
-    if year >= 2022:
-        # 2022-2026: Solvers is column 1
-        solvers_col = 1
-        school_col = 0
-    else:
-        # 2018-2021: Solvers is column 2
-        solvers_col = 2
-        school_col = 0
+    # The school is always the first column; "Solvers" moved in 2022.
+    school_col = 0
+    solvers_col = 1 if year >= 2022 else 2
 
     # Process each task board
     for board_name, board_data in scraped_data.items():
@@ -226,32 +240,22 @@ def analyze_task_solves_from_individual_boards(scraped_data, year=CURRENT_YEAR):
                 continue
 
             try:
-                # Get solvers from appropriate column
-                solvers_value = row[solvers_col]
-
-                if isinstance(solvers_value, str):
-                    solvers = int(solvers_value.replace(',', ''))
-                else:
-                    solvers = int(solvers_value)
-
-                if solvers > 0:
-                    total_solvers += solvers
-                    school_name = row[school_col] if len(row) > school_col else "Unknown"
-                    schools.append({
-                        'school': school_name,
-                        'solvers': solvers
-                    })
-            except (ValueError, TypeError, IndexError):
+                solvers = parse_count(row[solvers_col])
+            except (ValueError, TypeError):
                 continue
 
-        task_stats[board_name] = {
-            "total_solvers": total_solvers,
-            "schools": schools
-        }
+            if solvers > 0:
+                total_solvers += solvers
+                schools.append({"school": row[school_col], "solvers": solvers})
+
+        task_stats[board_name] = {"total_solvers": total_solvers, "schools": schools}
 
     return task_stats
 
-def calculate_solve_rates(participants_total, task_stats):
+
+def calculate_solve_rates(
+    participants_total: int, task_stats: Dict[str, Dict[str, Any]]
+) -> Dict[str, Dict[str, Any]]:
     """Calculate solve rates for each task"""
     solve_rates = {}
 
@@ -262,23 +266,23 @@ def calculate_solve_rates(participants_total, task_stats):
         solve_rates[task_name] = {
             "total_solvers": total_solvers,
             "total_participants": participants_total,
-            "solve_rate_percent": round(solve_rate, 2)
+            "solve_rate_percent": round(solve_rate, 2),
         }
 
     return solve_rates
 
-def save_results(data, filename="leaderboard_stats.json"):
+
+def save_results(data: Dict[str, Any], filename: str = "leaderboard_stats.json") -> None:
     """Save results to JSON file"""
-    filepath = DATA_DIR / filename
-    with open(filepath, 'w') as f:
-        json.dump(data, f, indent=2)
+    filepath = write_json(filename, data)
     console.print(f"[green]Results saved to {filepath}[/green]")
 
-def load_archived_data():
+
+def load_archived_data() -> Dict[str, Any]:
     """Load archived leaderboard data"""
-    filepath = DATA_DIR / 'archived_leaderboards.json'
+    filepath = data_path("archived_leaderboards.json")
     try:
-        with open(filepath, 'r') as f:
+        with open(filepath, "r") as f:
             return json.load(f)
     except FileNotFoundError:
         return {}
@@ -286,14 +290,14 @@ def load_archived_data():
         console.print(f"[yellow]Warning: {filepath} is corrupted, starting fresh[/yellow]")
         return {}
 
-def save_archived_data(archive):
+
+def save_archived_data(archive: Dict[str, Any]) -> None:
     """Save archived leaderboard data"""
-    filepath = DATA_DIR / 'archived_leaderboards.json'
-    with open(filepath, 'w') as f:
-        json.dump(archive, f, indent=2)
+    filepath = write_json("archived_leaderboards.json", archive)
     console.print(f"[green]Archived data saved to {filepath}[/green]")
 
-def display_summary(total_participants, total_schools, year=CURRENT_YEAR):
+
+def display_summary(total_participants: int, total_schools: int, year: int = CURRENT_YEAR) -> None:
     """Display overall summary statistics"""
     summary_text = f"""
 [bold cyan]NSA Codebreaker Challenge Statistics ({year})[/bold cyan]
@@ -303,7 +307,8 @@ def display_summary(total_participants, total_schools, year=CURRENT_YEAR):
     """
     console.print(Panel(summary_text, title="Challenge Overview", border_style="blue"))
 
-def task_sort_key(task_name):
+
+def task_sort_key(task_name: str) -> Tuple[int, str, int]:
     """Create sort key for task names to handle variants like 6a, 6b, a1, b2, etc."""
     # Extract the part after "Task "
     task_part = task_name.replace("Task ", "")
@@ -314,34 +319,39 @@ def task_sort_key(task_name):
     # "a1" -> (0, 'a', 1) - special case for 2022, comes after Task 0
     # "b2" -> (0, 'b', 2) - special case for 2022
 
-    # Try to match patterns
     if task_part.isdigit():
         # Simple number: "5"
-        return (int(task_part), '', 0)
-    elif re.match(r'^\d+[a-z]$', task_part):
+        return (int(task_part), "", 0)
+    if re.match(r"^\d+[a-z]$", task_part):
         # Number followed by letter: "6a"
-        num = int(task_part[:-1])
-        letter = task_part[-1]
-        return (num, letter, 0)
-    elif re.match(r'^[a-z]\d+$', task_part):
-        # Letter followed by number: "a1", "b2" (2022 format)
-        letter = task_part[0]
-        num = int(task_part[1:])
-        # Put these between 0 and 5
-        return (0, letter, num)
-    else:
-        # Fallback
-        return (999, task_part, 0)
+        return (int(task_part[:-1]), task_part[-1], 0)
+    if re.match(r"^[a-z]\d+$", task_part):
+        # Letter followed by number: "a1", "b2" (2022 format); sorts between 0 and 5
+        return (0, task_part[0], int(task_part[1:]))
+    # Fallback
+    return (999, task_part, 0)
 
-def display_solve_rates(solve_rates):
+
+def solve_rate_color(solve_rate: float) -> str:
+    """Pick the display color for a solve rate percentage."""
+    if solve_rate >= 25:
+        return "green"
+    if solve_rate >= 2:
+        return "yellow"
+    return "red"
+
+
+def display_solve_rates(solve_rates: Dict[str, Dict[str, Any]]) -> None:
     """Display task solve rates in a formatted table"""
     # Get total participants from first task (same for all tasks)
-    total_participants = next(iter(solve_rates.values()))['total_participants'] if solve_rates else 0
+    total_participants = (
+        next(iter(solve_rates.values()))["total_participants"] if solve_rates else 0
+    )
 
     table = Table(
         title=f"Task Solve Rates\n(Total Participants: {total_participants:,})",
         show_header=True,
-        header_style="bold magenta"
+        header_style="bold magenta",
     )
 
     table.add_column("Task", style="cyan", no_wrap=True)
@@ -352,16 +362,9 @@ def display_solve_rates(solve_rates):
     sorted_tasks = sorted(solve_rates.items(), key=lambda x: task_sort_key(x[0]))
 
     for task_name, stats in sorted_tasks:
-        solve_rate = stats['solve_rate_percent']
-        solvers = stats['total_solvers']
-
-        # Color code based on solve rate
-        if solve_rate >= 25:
-            color = "green"
-        elif solve_rate >= 2:
-            color = "yellow"
-        else:
-            color = "red"
+        solve_rate = stats["solve_rate_percent"]
+        solvers = stats["total_solvers"]
+        color = solve_rate_color(solve_rate)
 
         # Strip "Task " prefix for display
         task_display = task_name.replace("Task ", "")
@@ -369,12 +372,13 @@ def display_solve_rates(solve_rates):
         table.add_row(
             task_display,
             f"[{color}]{solvers:,}[/{color}]",
-            f"[{color}]{solve_rate:.2f}%[/{color}]"
+            f"[{color}]{solve_rate:.2f}%[/{color}]",
         )
 
     console.print(table)
 
-def load_and_display(filename=DEFAULT_FILE, year=None):
+
+def load_and_display(filename: str = DEFAULT_FILE, year: Optional[int] = None) -> None:
     """Load data from JSON file or archive and display it"""
     # If a specific year is requested, try to load from archive
     if year is not None and year != CURRENT_YEAR:
@@ -384,149 +388,185 @@ def load_and_display(filename=DEFAULT_FILE, year=None):
         if year_key in archive:
             results = archive[year_key]
         else:
-            console.print(f"[red]Error: Year {year} not found in archive. Run with --year {year} to scrape it first.[/red]")
+            console.print(
+                f"[red]Error: Year {year} not found in archive. "
+                f"Run with --year {year} to scrape it first.[/red]"
+            )
             sys.exit(1)
     else:
         # Load from specified file
-        filepath = DATA_DIR / filename
+        filepath = data_path(filename)
         try:
-            with open(filepath, 'r') as f:
+            with open(filepath, "r") as f:
                 results = json.load(f)
         except FileNotFoundError:
-            console.print(f"[red]Error: {filepath} not found. Run without --display to scrape data first.[/red]")
+            console.print(
+                f"[red]Error: {filepath} not found. Run without --display to scrape data first.[/red]"
+            )
             sys.exit(1)
         except json.JSONDecodeError:
             console.print(f"[red]Error: Invalid JSON in {filepath}[/red]")
             sys.exit(1)
 
     # Extract data from results
-    participants_analysis = results.get('participants_analysis', {})
-    total_participants = participants_analysis.get('total_participants', 0)
-    total_schools = len(participants_analysis.get('by_school', []))
-    solve_rates = results.get('solve_rates', {})
+    participants_analysis = results.get("participants_analysis", {})
+    total_participants = participants_analysis.get("total_participants", 0)
+    total_schools = len(participants_analysis.get("by_school", []))
+    solve_rates = results.get("solve_rates", {})
 
     # Display results with rich
-    display_year = results.get('year', CURRENT_YEAR)
+    display_year = results.get("year", CURRENT_YEAR)
     console.print()
     display_summary(total_participants, total_schools, display_year)
     console.print()
     display_solve_rates(solve_rates)
 
-def main():
-    parser = argparse.ArgumentParser(description="NSA Codebreaker leaderboard scraper and stats viewer")
-    parser.add_argument("--display", "-d", action="store_true", help="Display data from existing JSON file without scraping")
-    parser.add_argument("--file", "-f", default=DEFAULT_FILE, help=f"Current year JSON file (default: {DEFAULT_FILE})")
-    parser.add_argument("--year", "-y", type=int, choices=sorted(YEAR_TASKS), help="Challenge year; defaults to the current configured year")
-    parser.add_argument("--all-years", "-a", action="store_true", help="Scrape all configured years")
-    args = parser.parse_args()
+
+def requested_years(year: Optional[int], all_years: bool) -> List[Optional[int]]:
+    """Years selected on the command line; ``None`` stands for the live current year."""
+    if all_years:
+        return [*sorted(y for y in YEAR_TASKS if y != CURRENT_YEAR), None]
+    if year:
+        return [None if year == CURRENT_YEAR else year]
+    return [None]  # Current year only
+
+
+def display_years(years: Sequence[Optional[int]], filename: str) -> None:
+    """Display each requested year, separated by a rule when there are several."""
+    for index, year in enumerate(years):
+        load_and_display(filename, year)
+        if index < len(years) - 1:
+            console.print("\n" + "=" * 80 + "\n")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="NSA Codebreaker leaderboard scraper and stats viewer"
+    )
+    parser.add_argument(
+        "--display",
+        "-d",
+        action="store_true",
+        help="Display data from existing JSON file without scraping",
+    )
+    parser.add_argument(
+        "--file",
+        "-f",
+        default=DEFAULT_FILE,
+        help=f"Current year JSON file (default: {DEFAULT_FILE})",
+    )
+    parser.add_argument(
+        "--year",
+        "-y",
+        type=int,
+        choices=sorted(YEAR_TASKS),
+        help="Challenge year; defaults to the current configured year",
+    )
+    parser.add_argument(
+        "--all-years", "-a", action="store_true", help="Scrape all configured years"
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    years_to_scrape = requested_years(args.year, args.all_years)
 
     if args.display:
-        # Just display existing data
+        # Just display existing data (every requested year)
         console.print("[bold cyan]Loading and displaying existing data...[/bold cyan]\n")
-        load_and_display(args.file, args.year)
-    else:
-        # Scrape and display
-        console.print("[bold cyan]Starting NSA Codebreaker leaderboard scraper...[/bold cyan]\n")
+        display_years(years_to_scrape, args.file)
+        return 0
 
-        # Determine which years to scrape
-        if args.all_years:
-            years_to_scrape = [*sorted(y for y in YEAR_TASKS if y != CURRENT_YEAR), None]
-        elif args.year:
-            years_to_scrape = [None if args.year == CURRENT_YEAR else args.year]
+    # Scrape and display
+    console.print("[bold cyan]Starting NSA Codebreaker leaderboard scraper...[/bold cyan]\n")
+
+    # Load archived data
+    archive = load_archived_data()
+
+    # Filter out years that already exist in archive (except current year)
+    years_to_actually_scrape: List[Optional[int]] = []
+
+    for year in years_to_scrape:
+        year_label = year if year is not None else CURRENT_YEAR
+
+        # Always scrape current year, skip archived years
+        if year is None or str(year_label) not in archive:
+            years_to_actually_scrape.append(year)
         else:
-            years_to_scrape = [None]  # Current year only
+            console.print(
+                f"[yellow]Year {year_label} already exists in archive, skipping scrape[/yellow]"
+            )
 
-        # Load archived data
-        archive = load_archived_data()
+    # Scrape years that need scraping
+    if years_to_actually_scrape:
+        try:
+            session_cookies, csrf_token = get_tokens()
+        except (requests.RequestException, ValueError) as exc:
+            console.print(f"[red]Could not prepare leaderboard requests: {exc}[/red]")
+            return 1
 
-        # Filter out years that already exist in archive (except current year)
-        years_to_actually_scrape = []
-        years_to_display = []
+        # Calculate total tasks for progress bar
+        total_tasks = sum(
+            len(YEAR_TASK_CONFIGS[y if y is not None else CURRENT_YEAR])
+            for y in years_to_actually_scrape
+        )
 
-        for year in years_to_scrape:
-            year_label = year if year is not None else CURRENT_YEAR
-            year_key = str(year_label)
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+            console=console,
+        ) as progress:
+            task = progress.add_task("[cyan]Scraping leaderboards...", total=total_tasks)
 
-            # Always scrape current year, skip archived years
-            if year is None or year_key not in archive:
-                years_to_actually_scrape.append(year)
-            else:
-                console.print(f"[yellow]Year {year_label} already exists in archive, skipping scrape[/yellow]")
+            for year in years_to_actually_scrape:
+                year_label = year if year is not None else CURRENT_YEAR
 
-            years_to_display.append(year)
+                # Scrape the data
+                try:
+                    scraped_data, session_cookies, csrf_token = scrape_leaderboard(
+                        year, session_cookies, csrf_token, progress, task
+                    )
+                except RuntimeError as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    return 1
 
-        # Scrape years that need scraping
-        if years_to_actually_scrape:
-            try:
-                session_cookies, csrf_token = get_tokens()
-            except (requests.RequestException, ValueError) as exc:
-                console.print(f"[red]Could not prepare leaderboard requests: {exc}[/red]")
-                return 1
+                if not scraped_data:
+                    console.print(f"[red]Failed to scrape data for {year_label}[/red]")
+                    continue
 
-            # Calculate total tasks for progress bar
-            total_tasks = sum(len(YEAR_TASK_CONFIGS[y if y is not None else CURRENT_YEAR])
-                            for y in years_to_actually_scrape)
+                # Analyze participants
+                participants_analysis = analyze_participants(scraped_data.get("Participants", []))
+                total_participants = participants_analysis["total_participants"]
 
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TaskProgressColumn(),
-                console=console
-            ) as progress:
-                task = progress.add_task("[cyan]Scraping leaderboards...", total=total_tasks)
+                # Analyze task solves from individual task boards
+                task_stats = analyze_task_solves_from_individual_boards(scraped_data, year_label)
 
-                for year in years_to_actually_scrape:
-                    year_label = year if year is not None else CURRENT_YEAR
+                # Compile final results
+                results = {
+                    "year": year_label,
+                    "participants_analysis": participants_analysis,
+                    "task_statistics": task_stats,
+                    "solve_rates": calculate_solve_rates(total_participants, task_stats),
+                    "raw_data": scraped_data,
+                }
 
-                    # Scrape the data
-                    try:
-                        scraped_data, session_cookies, csrf_token = scrape_leaderboard(
-                            year, session_cookies, csrf_token, progress, task
-                        )
-                    except RuntimeError as exc:
-                        console.print(f"[red]{exc}[/red]")
-                        return 1
+                # Save to archive or current year file
+                if year is None:  # Current year
+                    save_results(results, args.file)
+                else:  # Historical year - add to archive
+                    archive[str(year_label)] = results
 
-                    if not scraped_data:
-                        console.print(f"[red]Failed to scrape data for {year_label}[/red]")
-                        continue
+    # Save archive if we added anything to it
+    if any(y is not None for y in years_to_actually_scrape):
+        save_archived_data(archive)
 
-                    # Analyze participants
-                    participants_analysis = analyze_participants(scraped_data.get("Participants", []))
-                    total_participants = participants_analysis['total_participants']
-                    total_schools = len(participants_analysis['by_school'])
+    # Display results for all requested years
+    display_years(years_to_scrape, args.file)
+    return 0
 
-                    # Analyze task solves from individual task boards
-                    task_stats = analyze_task_solves_from_individual_boards(scraped_data, year_label)
-
-                    # Calculate solve rates
-                    solve_rates = calculate_solve_rates(total_participants, task_stats)
-
-                    # Compile final results
-                    results = {
-                        "year": year_label,
-                        "participants_analysis": participants_analysis,
-                        "task_statistics": task_stats,
-                        "solve_rates": solve_rates,
-                        "raw_data": scraped_data
-                    }
-
-                    # Save to archive or current year file
-                    if year is None:  # Current year
-                        save_results(results, args.file)
-                    else:  # Historical year - add to archive
-                        archive[str(year_label)] = results
-
-        # Save archive if we added anything to it
-        if any(y is not None for y in years_to_actually_scrape):
-            save_archived_data(archive)
-
-        # Display results for all requested years
-        for year in years_to_display:
-            load_and_display(args.file, year)
-            if len(years_to_display) > 1 and year != years_to_display[-1]:
-                console.print("\n" + "="*80 + "\n")
 
 if __name__ == "__main__":
     sys.exit(main())
