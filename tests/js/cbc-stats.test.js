@@ -104,3 +104,11 @@ test('fetchAllSubmissions paginates with same-origin credentials', async () => {
   assert.ok(calls.every(([url]) => url.startsWith('/'))); // same-origin only
   assert.deepEqual(calls, [['/my-submissions/', 'same-origin'], ['/my-submissions/2', 'same-origin']]);
 });
+
+test('page bookmark is short enough for phone browsers and is valid code', () => {
+  const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../docs/index.html'), 'utf8');
+  const href = /id="bm" href="([^"]*)"/.exec(page)[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+  assert.ok(href.startsWith('javascript:'));
+  assert.ok(href.length <= 16000, `bookmark is ${href.length} characters`); // a phone cut one at 20,000
+  assert.doesNotThrow(() => new Function(decodeURIComponent(href.slice('javascript:'.length))));
+});

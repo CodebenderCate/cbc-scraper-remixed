@@ -24,3 +24,6 @@ dist/
 # Tests / tooling
 .pytest_cache/
 .ruff_cache/
+
+# Node (only needed to rebuild the bookmark)
+node_modules/
