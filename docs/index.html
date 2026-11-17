@@ -12,8 +12,8 @@ textarea{width:100%;height:150px;box-sizing:border-box;font:12px monospace;word-
 <li>Log in at nsa-codebreaker.org and click the bookmark.</li></ol>
 <h2>On a phone or tablet</h2>
 <button class="c" id="copy" type="button">Copy bookmark code</button>
-<textarea id="code" readonly aria-label="Bookmark code">javascript:(function()%7Bvar%20d=document,n=d.querySelector('script%5Bnonce%5D'),s=d.createElement('script');if(location.hostname.indexOf('nsa-codebreaker.org')%3C0)%7Balert('Open%20nsa-codebreaker.org%20and%20log%20in,%20then%20use%20this%20bookmark.');return%7Dif(d.getElementById('cbc-stats-view'))%7Balert('Codebreaker%20Stats%20is%20already%20on%20this%20page.%20Tap%20Stats%20in%20the%20menu.');return%7Dwindow.__CBC_AUTORUN__=true;s.src='https://codebendercate.github.io/cbc-scraper-remixed/cbc-stats.js';if(n)s.nonce=n.nonce;s.onerror=function()%7Balert('Codebreaker%20Stats%20could%20not%20load.')%7D;d.head.appendChild(s)%7D)()</textarea>
-<ol><li>Tap <b>Copy bookmark code</b> (it copies the short code in the box above).</li>
+<textarea id="code" readonly hidden aria-label="Bookmark code">javascript:(function()%7Bvar%20d=document,n=d.querySelector('script%5Bnonce%5D'),s=d.createElement('script');if(location.hostname.indexOf('nsa-codebreaker.org')%3C0)%7Balert('Open%20nsa-codebreaker.org%20and%20log%20in,%20then%20use%20this%20bookmark.');return%7Dif(d.getElementById('cbc-stats-view'))%7Balert('Codebreaker%20Stats%20is%20already%20on%20this%20page.%20Tap%20Stats%20in%20the%20menu.');return%7Dwindow.__CBC_AUTORUN__=true;s.src='https://codebendercate.github.io/cbc-scraper-remixed/cbc-stats.js';if(n)s.nonce=n.nonce;s.onerror=function()%7Balert('Codebreaker%20Stats%20could%20not%20load.')%7D;d.head.appendChild(s)%7D)()</textarea>
+<ol><li>Tap <b>Copy bookmark code</b>.</li>
 <li>Bookmark this page.</li>
 <li>Edit that bookmark: name it <b>Codebreaker Stats</b>, delete its address (URL) and paste the copied code in its place. It must start with <b>javascript:</b> and end with <b>)()</b>. Save.</li>
 <li>Log in at nsa-codebreaker.org and open the bookmark. In Chrome, tap the address bar, type <b>Codebreaker Stats</b> and tap the bookmark in the suggestions (opening it from the bookmarks list does nothing there).</li></ol>
@@ -26,8 +26,8 @@ textarea{width:100%;height:150px;box-sizing:border-box;font:12px monospace;word-
   var code = box.value;
   function done() { btn.textContent = 'Copied. Now follow the steps below'; }
   function manual() {
-    // Clipboard blocked: select the code so it can be copied by hand.
-    box.focus(); box.select(); box.setSelectionRange(0, code.length);
+    // Clipboard blocked: show the code so it can be copied by hand.
+    box.hidden = false; box.focus(); box.select(); box.setSelectionRange(0, code.length);
     var ok = false;
     try { ok = document.execCommand('copy'); } catch (e) { /* fall through */ }
     if (ok) done(); else btn.textContent = 'Select all of the text below and copy it';
