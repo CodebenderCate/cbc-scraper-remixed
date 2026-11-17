@@ -112,3 +112,20 @@ test('page bookmark is short enough for phone browsers and is valid code', () =>
   assert.ok(href.length <= 16000, `bookmark is ${href.length} characters`); // a phone cut one at 20,000
   assert.doesNotThrow(() => new Function(decodeURIComponent(href.slice('javascript:'.length))));
 });
+
+test('phone bookmark is a short valid loader for the hosted copy of the script', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const docs = path.join(__dirname, '../../docs');
+  const page = fs.readFileSync(path.join(docs, 'index.html'), 'utf8');
+  const code = /<textarea id="code"[^>]*>([^<]*)<\/textarea>/.exec(page)[1].replace(/&amp;/g, '&');
+  assert.ok(code.startsWith('javascript:') && code.endsWith(')()'));
+  assert.ok(code.length <= 700, `phone bookmark is ${code.length} characters`); // phones cut long bookmarks off
+  const js = decodeURIComponent(code.slice('javascript:'.length));
+  assert.doesNotThrow(() => new Function(js));
+  assert.ok(js.includes('https://codebendercate.github.io/cbc-scraper-remixed/cbc-stats.js'));
+  // The hosted copy is the script with non-ASCII characters written as \\uXXXX escapes.
+  const hosted = fs.readFileSync(path.join(docs, 'cbc-stats.js'), 'utf8');
+  assert.ok(!/[^\x00-\x7f]/.test(hosted));
+  assert.equal(hosted, fs.readFileSync(path.join(__dirname, '../../browser/cbc-stats.user.js'), 'utf8')
+    .replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+});

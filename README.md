@@ -15,7 +15,7 @@
 
 ## ⚡ Run it
 
-1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once. On a phone or tablet there is no bookmarks bar: tap **Copy bookmark code** on that page and follow the steps under it.
+1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once. On a phone or tablet there is no bookmarks bar: tap **Copy bookmark code** on that page and follow the steps under it. The phone bookmark is a short loader: it fetches the script from that page's site each time, because phones cut a bookmark holding the whole script short.
 2. Log in at <https://nsa-codebreaker.org> and click the bookmark.
 
 It reads your data and shows your stats on the site. No downloads, no uploads. The script is [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js).
@@ -93,7 +93,7 @@ ruff check .
 pytest
 ```
 
-After changing `browser/cbc-stats.user.js`, rebuild the bookmark on the page (it is a minified copy, kept short because phone browsers cut long bookmarks off):
+After changing `browser/cbc-stats.user.js`, rebuild the page's bookmarks and its hosted copy of the script (`docs/cbc-stats.js`, which the phone bookmark loads):
 
 ```bash
 npm install --no-save terser@5 && node browser/build-bookmark.js
