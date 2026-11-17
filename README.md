@@ -15,7 +15,7 @@
 
 ## ⚡ Run it
 
-1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once.
+1. Open the page (**<https://codebendercate.github.io/cbc-scraper-remixed/>**) and drag its button to your bookmarks bar, once. On a phone or tablet there is no bookmarks bar: tap **Copy bookmark code** on that page and follow the steps under it.
 2. Log in at <https://nsa-codebreaker.org> and click the bookmark.
 
 It reads your data and shows your stats on the site. No downloads, no uploads. The script is [`browser/cbc-stats.user.js`](browser/cbc-stats.user.js).
