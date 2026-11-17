@@ -93,6 +93,13 @@ ruff check .
 pytest
 ```
 
+After changing `browser/cbc-stats.user.js`, rebuild the bookmark on the page (it is a minified copy, kept short because phone browsers cut long bookmarks off):
+
+```bash
+npm install --no-save terser@5 && node browser/build-bookmark.js
+node --test tests/js/cbc-stats.test.js
+```
+
 ## 🔀 What's different from the original
 
 This project is a remix of **[cbc-skibidi/cbc-scraper](https://github.com/cbc-skibidi/cbc-scraper)**. Both scripts started byte-for-byte identical to the original's `effc8dd` ("Initial clean CBC scraper package").
