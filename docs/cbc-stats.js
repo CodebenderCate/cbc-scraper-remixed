@@ -254,19 +254,25 @@
   }
 
   function analyzeTaskSolves(scraped, year = CURRENT_YEAR) {
-    const solversCol = year >= 2022 ? 1 : 2; // "Solvers" moved in 2022
+    const solversCol = year >= 2022 ? 1 : 2;
+    const scorersCol = year >= 2022 ? 2 : 1;
+    const minCol = Math.max(solversCol, scorersCol);
     const out = {};
     for (const [name, rows] of Object.entries(scraped)) {
       if (!name.startsWith('Task')) continue;
-      let total = 0;
+      let totalSolvers = 0, totalScorers = 0;
       const schools = [];
       for (const row of rows) {
-        if (row.length <= solversCol) continue;
-        let solvers;
-        try { solvers = parseCount(row[solversCol]); } catch (_) { continue; }
-        if (solvers > 0) { total += solvers; schools.push({ school: row[0], solvers }); }
+        if (row.length <= minCol) continue;
+        let solvers, scorers;
+        try { solvers = parseCount(row[solversCol]); } catch (_) { solvers = 0; }
+        try { scorers = parseCount(row[scorersCol]); } catch (_) { scorers = 0; }
+        if (solvers > 0 || scorers > 0) {
+          totalSolvers += solvers; totalScorers += scorers;
+          schools.push({ school: row[0], solvers, scorers });
+        }
       }
-      out[name] = { total_solvers: total, schools };
+      out[name] = { total_solvers: totalSolvers, total_scorers: totalScorers, schools };
     }
     return out;
   }
@@ -275,9 +281,12 @@
     const out = {};
     for (const [name, s] of Object.entries(taskStats)) {
       const rate = participants > 0 ? (s.total_solvers / participants) * 100 : 0;
+      const scorerRate = participants > 0 ? ((s.total_scorers || 0) / participants) * 100 : 0;
       out[name] = {
-        total_solvers: s.total_solvers, total_participants: participants,
+        total_solvers: s.total_solvers, total_scorers: s.total_scorers || 0,
+        total_participants: participants,
         solve_rate_percent: Math.round(rate * 100) / 100,
+        scorer_rate_percent: Math.round(scorerRate * 100) / 100,
       };
     }
     return out;
@@ -452,13 +461,17 @@
         } else {
           const year = parseInt(yearSel.value, 10);
           const r = await fetchLeaderboard(year, (n, total) => notice('info', `Loading board ${n} of ${total}\u2026`));
+          const colorMap = { good: 'text-success', warn: 'text-warning', bad: 'text-danger' };
           const rows = Object.entries(r.solve_rates).sort(([a], [b]) => compareTasks(a, b)).map(([name, s]) => {
-            const cls = { good: 'text-success', warn: 'text-warning', bad: 'text-danger' }[solveRateColor(s.solve_rate_percent)];
+            const cls = colorMap[solveRateColor(s.solve_rate_percent)];
+            const sCls = colorMap[solveRateColor(s.scorer_rate_percent)];
             return [name,
               h('td', { class: `text-right ${cls}` }, s.total_solvers.toLocaleString()),
-              h('td', { class: `text-right ${cls}` }, `${s.solve_rate_percent.toFixed(2)}%`)];
+              h('td', { class: `text-right ${cls}` }, `${s.solve_rate_percent.toFixed(2)}%`),
+              h('td', { class: `text-right ${sCls}` }, (s.total_scorers || 0).toLocaleString()),
+              h('td', { class: `text-right ${sCls}` }, `${(s.scorer_rate_percent || 0).toFixed(2)}%`)];
           });
-          results.append(table(['Task', 'Solvers', 'Solve Rate'], rows));
+          results.append(table(['Task', 'Solvers', 'Solve Rate', 'Scorers', 'Scorer Rate'], rows));
           notice('success', `${year}: ${r.participants_analysis.total_participants.toLocaleString()} participants \u00b7 `
             + `${r.participants_analysis.by_school.length.toLocaleString()} schools`);
         }

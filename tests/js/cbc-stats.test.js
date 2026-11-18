@@ -77,10 +77,16 @@ test('leaderboard analysis', () => {
   const p = core.analyzeParticipants([['A', '1,200'], ['B', 3], ['C', 'n/a'], ['D']]);
   assert.equal(p.total_participants, 1203);
   const boards = { Participants: [], 'Task 0': [['A', '5', '2', 'x']] };
-  assert.equal(core.analyzeTaskSolves(boards, 2026)['Task 0'].total_solvers, 5);
-  assert.equal(core.analyzeTaskSolves(boards, 2020)['Task 0'].total_solvers, 2);
-  const rates = core.calculateSolveRates(200, { 'Task 0': { total_solvers: 50 } });
+  const r2026 = core.analyzeTaskSolves(boards, 2026)['Task 0'];
+  assert.equal(r2026.total_solvers, 5);
+  assert.equal(r2026.total_scorers, 2);
+  const r2020 = core.analyzeTaskSolves(boards, 2020)['Task 0'];
+  assert.equal(r2020.total_solvers, 2);
+  assert.equal(r2020.total_scorers, 5);
+  const rates = core.calculateSolveRates(200, { 'Task 0': { total_solvers: 50, total_scorers: 100 } });
   assert.equal(rates['Task 0'].solve_rate_percent, 25);
+  assert.equal(rates['Task 0'].total_scorers, 100);
+  assert.equal(rates['Task 0'].scorer_rate_percent, 50);
   assert.deepEqual([25, 2, 1.99].map(core.solveRateColor), ['good', 'warn', 'bad']);
 });
 
