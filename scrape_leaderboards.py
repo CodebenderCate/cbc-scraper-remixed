@@ -222,33 +222,46 @@ def analyze_task_solves_from_individual_boards(
     """
     task_stats = {}
 
-    # The school is always the first column; "Solvers" moved in 2022.
     school_col = 0
     solvers_col = 1 if year >= 2022 else 2
+    scorers_col = 2 if year >= 2022 else 1
 
-    # Process each task board
     for board_name, board_data in scraped_data.items():
-        # Skip the Participants board
         if board_name == "Participants" or not board_name.startswith("Task"):
             continue
 
         total_solvers = 0
+        total_scorers = 0
         schools = []
 
         for row in board_data:
-            if len(row) <= solvers_col:
+            if len(row) <= max(solvers_col, scorers_col):
                 continue
 
             try:
                 solvers = parse_count(row[solvers_col])
             except (ValueError, TypeError):
-                continue
+                solvers = 0
 
-            if solvers > 0:
+            try:
+                scorers = parse_count(row[scorers_col])
+            except (ValueError, TypeError):
+                scorers = 0
+
+            if solvers > 0 or scorers > 0:
                 total_solvers += solvers
-                schools.append({"school": row[school_col], "solvers": solvers})
+                total_scorers += scorers
+                schools.append({
+                    "school": row[school_col],
+                    "solvers": solvers,
+                    "scorers": scorers,
+                })
 
-        task_stats[board_name] = {"total_solvers": total_solvers, "schools": schools}
+        task_stats[board_name] = {
+            "total_solvers": total_solvers,
+            "total_scorers": total_scorers,
+            "schools": schools,
+        }
 
     return task_stats
 
@@ -261,12 +274,16 @@ def calculate_solve_rates(
 
     for task_name, stats in task_stats.items():
         total_solvers = stats["total_solvers"]
+        total_scorers = stats.get("total_scorers", 0)
         solve_rate = (total_solvers / participants_total * 100) if participants_total > 0 else 0
+        scorer_rate = (total_scorers / participants_total * 100) if participants_total > 0 else 0
 
         solve_rates[task_name] = {
             "total_solvers": total_solvers,
+            "total_scorers": total_scorers,
             "total_participants": participants_total,
             "solve_rate_percent": round(solve_rate, 2),
+            "scorer_rate_percent": round(scorer_rate, 2),
         }
 
     return solve_rates
@@ -343,7 +360,6 @@ def solve_rate_color(solve_rate: float) -> str:
 
 def display_solve_rates(solve_rates: Dict[str, Dict[str, Any]]) -> None:
     """Display task solve rates in a formatted table"""
-    # Get total participants from first task (same for all tasks)
     total_participants = (
         next(iter(solve_rates.values()))["total_participants"] if solve_rates else 0
     )
@@ -357,22 +373,27 @@ def display_solve_rates(solve_rates: Dict[str, Dict[str, Any]]) -> None:
     table.add_column("Task", style="cyan", no_wrap=True)
     table.add_column("Solvers", justify="right")
     table.add_column("Solve Rate", justify="right")
+    table.add_column("Scorers", justify="right")
+    table.add_column("Scorer Rate", justify="right")
 
-    # Sort tasks by custom key that handles variants
     sorted_tasks = sorted(solve_rates.items(), key=lambda x: task_sort_key(x[0]))
 
     for task_name, stats in sorted_tasks:
         solve_rate = stats["solve_rate_percent"]
         solvers = stats["total_solvers"]
+        scorers = stats.get("total_scorers", 0)
+        scorer_rate = stats.get("scorer_rate_percent", 0)
         color = solve_rate_color(solve_rate)
+        scorer_color = solve_rate_color(scorer_rate)
 
-        # Strip "Task " prefix for display
         task_display = task_name.replace("Task ", "")
 
         table.add_row(
             task_display,
             f"[{color}]{solvers:,}[/{color}]",
             f"[{color}]{solve_rate:.2f}%[/{color}]",
+            f"[{scorer_color}]{scorers:,}[/{scorer_color}]",
+            f"[{scorer_color}]{scorer_rate:.2f}%[/{scorer_color}]",
         )
 
     console.print(table)

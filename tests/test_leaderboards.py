@@ -33,13 +33,21 @@ def test_analyze_participants_handles_commas_and_bad_rows():
 
 def test_solvers_column_depends_on_year():
     boards = {"Participants": [], "Task 0": [["A", "5", "2", "x"]]}
-    assert sl.analyze_task_solves_from_individual_boards(boards, 2026)["Task 0"]["total_solvers"] == 5
-    assert sl.analyze_task_solves_from_individual_boards(boards, 2020)["Task 0"]["total_solvers"] == 2
+    result_2026 = sl.analyze_task_solves_from_individual_boards(boards, 2026)["Task 0"]
+    assert result_2026["total_solvers"] == 5
+    assert result_2026["total_scorers"] == 2
+    result_2020 = sl.analyze_task_solves_from_individual_boards(boards, 2020)["Task 0"]
+    assert result_2020["total_solvers"] == 2
+    assert result_2020["total_scorers"] == 5
 
 
 def test_solve_rates_and_colors():
-    rates = sl.calculate_solve_rates(200, {"Task 0": {"total_solvers": 50, "schools": []}})
+    rates = sl.calculate_solve_rates(
+        200, {"Task 0": {"total_solvers": 50, "total_scorers": 100, "schools": []}}
+    )
     assert rates["Task 0"]["solve_rate_percent"] == 25.0
+    assert rates["Task 0"]["total_scorers"] == 100
+    assert rates["Task 0"]["scorer_rate_percent"] == 50.0
     assert sl.solve_rate_color(25) == "green"
     assert sl.solve_rate_color(2) == "yellow"
     assert sl.solve_rate_color(1.99) == "red"
